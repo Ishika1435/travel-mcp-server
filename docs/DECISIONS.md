@@ -49,6 +49,20 @@ shows no last-updated date):
 - Keep a small SQLAlchemy pool (pool_size 5).
 - Accept that in-memory rate-limit counters reset when the service restarts.
 
+### Deployment (live since 29 Nov 2026)
+- Service `receipts-mcp` on Render, free plan, Singapore, deployed from `render.yaml`.
+- MCP endpoint: <https://receipts-mcp.onrender.com/mcp> (Streamable HTTP, no auth).
+- Health: <https://receipts-mcp.onrender.com/health> returns `{"status":"ok","version":"…"}`
+  and doesn't touch the database.
+- Keep-alive: an external monitor (cron-job.org or UptimeRobot, set up by Ishika) requests
+  `GET /health` every 10 minutes, so the free service never reaches its 15-minute sleep.
+  **Status: not yet set up.**
+- Check after each deploy: `python scripts/smoke.py https://receipts-mcp.onrender.com/mcp`.
+  First run, 29 Nov: initialize, tools/list and ping each answered in about 75–90 ms.
+- **Revisit on 2 Dec:** move the web service to paid Starter before submission, unless SEED
+  confirms that judges test live with us present. Also re-check that the free Postgres
+  expiry (about 28 Dec) is still after the last judging date.
+
 **Options considered** (prices from third-party summaries; confirm on the vendor pages before paying):
 
 | | Render | Railway |
