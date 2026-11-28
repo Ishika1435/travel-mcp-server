@@ -56,7 +56,8 @@ shows no last-updated date):
   and doesn't touch the database.
 - Keep-alive: an external monitor (cron-job.org or UptimeRobot, set up by Ishika) requests
   `GET /health` every 10 minutes, so the free service never reaches its 15-minute sleep.
-  **Status: not yet set up.**
+  **Status: pending, due 1 Dec.** Until then the service sleeps after 15 minutes idle, and the
+  first call after that takes about a minute.
 - Check after each deploy: `python scripts/smoke.py https://receipts-mcp.onrender.com/mcp`.
   First run, 29 Nov: initialize, tools/list and ping each answered in about 75–90 ms.
 - **Revisit on 2 Dec:** move the web service to paid Starter before submission, unless SEED
@@ -199,6 +200,13 @@ its claims for checking.
 ## D14 Clients
 **Decision.** Claude, ChatGPT (developer mode) and MCP Inspector. Claude and Inspector are tested
 in step 1, ChatGPT by step 3.
+
+**Status.**
+- 29 Nov, S1 closed: Claude connected to the public `/mcp` as a custom connector and called
+  `ping` (ok, version 0.1.0, server time in IST).
+- The raw JSON-RPC smoke test and the MCP-client scenario tests also passed against the live URL.
+- MCP Inspector hasn't been run yet. Do it in S2.
+- ChatGPT is due by S3.
 
 ## D15 Test strategy (29 Nov 2026)
 **Decision.**
