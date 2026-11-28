@@ -1,0 +1,187 @@
+# Decisions
+
+Each entry: the decision, why, and what it means for the build. Newest changes are dated.
+Context: solo build. Prototype due **2 Dec 2026**, mentorship after, finale **9 Dec 2026**.
+
+## D0 Priorities
+**Decision.**
+- Must have by 2 Dec: build steps 1–5 (deployed hello tool; seed + search; book + receipts +
+  ledger with idempotency; itinerary + change/cancel + preview gate + budget; break_my_trip + repair).
+- Should have: `recommend_plan` with simple scoring and a flip point; hash-chained receipts.
+- After: `verify_claims` / honesty measurement, polish.
+- If time runs short, cut `verify_claims` first, then `recommend_plan`.
+
+**Why.** One person, about 4.5 days to the prototype. The demo story (plan, book, break,
+repair, audit) needs steps 1–5 working end to end.
+
+**Consequence.** The hash chain columns go into the schema at step 3. Adding them there is
+cheap; adding them later means migrating existing receipts.
+
+## D1 Hosting — revisit on 2 Dec
+**Decision.** Render, Singapore region, **free tier for now** (free web service plus free
+Postgres). A `/health` endpoint that doesn't touch the database is pinged every 10 minutes by
+an external monitor, because the free service sleeps after 15 minutes idle. We build and test on
+this until 2 Dec.
+
+**Revisit on 2 Dec.** Move the web service to paid Starter ($7/mo) before submission, unless
+SEED confirms that judges test live with us present.
+
+**Free-tier limits**, checked against <https://render.com/docs/free> on 28 Nov 2026 (the page
+shows no last-updated date):
+- Web service
+  - Spins down after 15 min with no inbound traffic.
+  - Spin-up takes about a minute, which breaks the "a few seconds per tool" rule.
+  - 750 free instance-hours per workspace per month. Running out suspends all free services
+    until next month. One always-awake service uses about 720–744 h, so it just fits.
+  - Render may restart a free service at any time.
+  - The local filesystem is lost on restart.
+- Postgres
+  - Expires 30 days after creation. After that there's a 14-day grace period to upgrade,
+    then the database is deleted.
+  - 1 GB fixed storage.
+  - No backups and no managed connection pooling.
+  - Only one free database per workspace.
+  - Created 28 Nov, so it expires about 28 Dec, after the 9 Dec finale.
+
+**Consequences.**
+- Keep no state on local disk.
+- Keep the seed deterministic, and reseed with the CLI (there are no backups).
+- Keep a small SQLAlchemy pool (pool_size 5).
+- Accept that in-memory rate-limit counters reset when the service restarts.
+
+**Options considered** (prices from third-party summaries; confirm on the vendor pages before paying):
+
+| | Render | Railway |
+|---|---|---|
+| App | Starter web $7/mo, always on, 512 MB | Hobby $5/mo minimum incl. $5 usage, then metered |
+| Postgres | Basic-256mb $6/mo + storage (~$0.30/GB) | Metered, a few $/mo when small |
+| Likely total | ~$13–15/mo + any workspace fee | ~$5–10/mo, varies with usage |
+| Region near India | Singapore | Singapore |
+| Trade-off | Predictable flat bill | Cheapest, but the bill varies and signup policy keeps changing |
+
+## D2 Tool names and descriptions
+**Decision.**
+- Tool names are verb_noun in snake_case.
+- Each description says when to use the tool, what it needs, what it returns, and which tool
+  to call next.
+- Every write result ends with `changed`, `trip_total` and `remaining_budget`.
+- Money is stored as integer paise and shown as ₹. Times are IST.
+
+**Why.** The tools must make sense to an assistant that has never seen our code.
+
+## D3 Preview gate
+**Decision.**
+- `preview_change` is required before `change_booking` and `cancel_booking`, and optional before
+  `book_item`.
+- A preview records the `trip_version` it was made at. Every write bumps `trips.version`.
+- A preview made at an older version is rejected: "this preview is out of date, run
+  preview_change again".
+- A preview can be used once (`consumed_at`). Sending a used preview again returns the
+  original receipt.
+
+**Why.** Without the version check, `break_my_trip` or another write could change the trip
+after the preview was made, and an approval would apply a diff the user never saw.
+
+## D4 Itinerary dependency model
+**Decision.** `itinerary_items.depends_on` is a nullable FK to another item in the same trip,
+with one parent each. That makes a tree per trip: a flight, then the stay in the arrival city,
+then activities during that stay. Repair walks the failed item's descendants with a recursive CTE.
+
+**Why.** A tree is enough for the demo and is simple to walk.
+
+## D5 Receipts and read-back
+**Decision.** Each write is one transaction:
+1. Lock the trip row with `SELECT … FOR UPDATE`.
+2. Apply the change.
+3. Insert the ledger entries.
+4. Insert the receipt with `prev_hash` and `hash`.
+5. Commit.
+
+A fresh session then re-reads the booking, receipt and ledger, and only then is the receipt
+returned.
+
+The hash chain is **per trip**:
+- `prev_hash` of the first receipt = `sha256("genesis:" + trip_id)`.
+- `hash = sha256(prev_hash + canonical_json(payload))`, where canonical JSON has sorted keys and
+  no whitespace.
+- The trip row lock serialises writes, so the chain cannot fork.
+- `verify_receipt` re-reads the row, recomputes its hash, and walks the chain from genesis to it.
+
+**Why.** "Receipts, not promises" means proof comes from the database, and changing a past
+receipt can be detected.
+
+## D6 Shared no-auth data
+**Decision.**
+- trip_id = `trp_` + `secrets.token_urlsafe(16)`, which is 22 characters. Ids are the only
+  access control and are never listed by any tool.
+- `reset_demo_data(trip_id)` resets that trip only. It deletes the trip's bookings, items,
+  previews, receipts and ledger entries, and gives back its seats and rooms, all in one
+  transaction. It keeps the trip_id, budget and preferences so the judge can carry on.
+- A global reseed is the `python -m scripts.reseed` CLI. It is not an MCP tool.
+
+**Rate limits** (in-memory token buckets):
+- The main limit is **per trip_id**: about 120 calls/min and 20 writes/min per trip.
+- `create_trip` is limited per IP with a high ceiling, about 100 new trips/hour.
+- A per-IP ceiling on all calls, about 3,000/min, exists only to stop runaway abuse.
+- Assistants call from shared provider IPs and the pack forbids IP blocking, so no IP is ever
+  banned or put on a deny list.
+- Hitting a limit returns a plain "slow down, retry in N seconds" tool result. It is never an
+  HTTP 401, 403 or 429.
+
+**Other limits.** At most 50 items per trip. String and list caps in the Pydantic models.
+Postgres `statement_timeout = 3s`.
+
+## D7 Quotes without Redis
+**Decision.** Redis is dropped. The `quotes` table has `(id, inventory_type, inventory_id,
+price_paise, expires_at)`, and a quote locks the price for 15 minutes. An expired quote returns
+a plain error plus the current price. Expired rows are deleted when we reseed.
+
+**Why.** One less service to host and keep alive. Postgres is enough at this scale.
+
+## D8 Provider interface
+**Decision.**
+- An `InventoryProvider` protocol (`search_flights`, `search_stays`, `search_activities`,
+  `reserve`, `release`), with a `SyntheticProvider` backed by Postgres tables.
+- Every result is marked `"source": "sample data"`.
+- Inventory covers about 10 Indian cities from 1 Dec 2026 to 31 Mar 2027 (judging dates are
+  unknown), from a deterministic seed with a fixed RNG seed.
+- Most items are plentiful; about 5% are scarce, with 1–2 seats or rooms.
+
+## D9 Finite capacity
+**Decision.** Capacity is taken with one atomic statement:
+`UPDATE … SET seats_left = seats_left - 1 WHERE id = :id AND seats_left > 0 RETURNING seats_left`.
+If no row comes back, the item is sold out and the reply gives two alternatives. Releasing a
+seat is the reverse statement.
+
+## D10 Idempotency
+**Decision.** `bookings` has a unique constraint on `(trip_id, quote_id)`. Repeating a
+`book_item` call returns the original receipt with `"duplicate": true`. Change and cancel are
+idempotent through their preview_id.
+
+**Why.** Assistants retry after timeouts. A double booking would break "the money adds up".
+
+## D11 Transport
+**Decision.** FastMCP over Streamable HTTP with `stateless_http=True` and `json_response=True`,
+on a single instance. The ledger is offered both as the resource `trip://{trip_id}/ledger` and
+as a `get_ledger` tool, because many clients ignore resources.
+
+## D12 Errors
+**Decision.** Every tool is wrapped by one decorator:
+- Domain errors return `{ok: false, error: "plain words", alternatives: [a, b]}`.
+- Unexpected exceptions are logged and returned as a plain error, never as a stack trace.
+- The statement timeout means a tool call cannot hang.
+
+## D13 Honesty measurement (lowest priority)
+**Decision.**
+- `verify_claims(trip_id, claims[])`, where each claim has an optional booking_id, amount and
+  status. The tool returns match or mismatch per claim.
+- We measure it on our scripted scenarios plus a few manual runs with a real assistant, and we
+  report the sample size.
+- Cut it if time is short.
+
+**Why.** The server can't see what the assistant tells the user, so the assistant has to submit
+its claims for checking.
+
+## D14 Clients
+**Decision.** Claude, ChatGPT (developer mode) and MCP Inspector. Claude and Inspector are tested
+in step 1, ChatGPT by step 3.
