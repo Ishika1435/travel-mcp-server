@@ -199,3 +199,35 @@ its claims for checking.
 ## D14 Clients
 **Decision.** Claude, ChatGPT (developer mode) and MCP Inspector. Claude and Inspector are tested
 in step 1, ChatGPT by step 3.
+
+## D15 Test strategy (29 Nov 2026)
+**Decision.**
+- **Unit tests run in GitHub Actions**, on every push and pull request, in
+  `.github/workflows/ci.yml`. The `unit` job runs `pytest tests/unit` on Ubuntu with Python 3.13
+  and a `postgres:16` service container, with `DATABASE_URL` pointing at it.
+  - Database behaviour is tested against real Postgres, never mocked: atomic capacity under
+    concurrent bookings, idempotent rebooks, stale previews, the hash chain, reset releasing
+    seats, and the ledger balancing.
+- **Scenario tests run against the deployed URL** after each slice is deployed.
+  - Trigger with `gh workflow run CI -f mcp_url=https://receipts-mcp.onrender.com/mcp`.
+  - That runs the `scenarios` job: `scripts/smoke.py`, then
+    `pytest tests/scenarios --url <url>`, through a real MCP client over Streamable HTTP.
+  - Every scenario creates its own **throwaway trip_ids** and never touches trips it didn't
+    create, so test runs can't damage the data judges use.
+- **Manual checks per slice**: Claude as a custom connector (from S1), ChatGPT (by S3) and
+  MCP Inspector, all against the public `/mcp` (D14).
+- A slice counts as done only when CI is green, the deployed scenarios pass, and the manual
+  check works.
+
+**Why.**
+- Windows Application Control on the dev machine blocks the native `cryptography` module that
+  MCP SDK 2.x loads, so the server can't run on local Python.
+- Docker Desktop doesn't start on that machine.
+- Actions gives real Linux and real Postgres with no local setup, and the green checks become
+  part of the commit history SEED reviews.
+
+**Consequences.**
+- Feedback takes about 1–2 minutes per push, so keep commits small and run with
+  `gh run watch`.
+- Postgres internals can't be tested from the deployed URL, so they belong in `tests/unit`.
+- `scripts/smoke.py` needs only httpx and still runs locally against the deployed URL.

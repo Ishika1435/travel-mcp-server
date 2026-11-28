@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mcp_url:
+        description: "Run scenario tests against this deployed /mcp URL"
+        required: false
+        default: "https://receipts-mcp.onrender.com/mcp"
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: receipts
+          POSTGRES_PASSWORD: receipts
+          POSTGRES_DB: receipts_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U receipts"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://receipts:receipts@localhost:5432/receipts_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install ".[dev]"
+      - run: pytest tests/unit -q
+
+  scenarios:
+    # Deployed-URL scenarios run on demand after each slice, on throwaway trip_ids (D15).
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install ".[dev]"
+      - run: python scripts/smoke.py "${{ inputs.mcp_url }}"
+      - run: pytest tests/scenarios -q --url "${{ inputs.mcp_url }}"
