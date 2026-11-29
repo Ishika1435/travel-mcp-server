@@ -1,0 +1,238 @@
+"""book_item (D9, D10, D21, D22).
+
+One transaction: lock trip -> idempotency check -> quote check -> already-booked check ->
+atomic capacity per line -> booking, lines, trip item, ledger charge -> receipt built
+from re-read rows. The whole write runs in a savepoint, so a sold-out line undoes any
+earlier lines (e.g. the first nights of a stay).
+"""
+
+from __future__ import annotations
+
+import secrets
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
+
+from receipts.domain import quotes as quote_mod
+from receipts.domain import receipts as rc
+from receipts.domain import trips
+from receipts.domain.cities import BY_CODE
+from receipts.domain.formatting import day_label, inr, ist
+from receipts.domain.ledger import totals
+from receipts.errors import DomainError
+from receipts.config import IST
+from receipts.models import (
+    Booking, BookingLine, Inventory, LedgerEntry, Quote, QuoteLine, Receipt, Trip, TripItem,
+)
+
+UNIT_NOUN = {"flight": "seat", "stay": "room", "activity": "spot"}
+SEARCH_TOOL = {"flight": "search_flights", "stay": "search_stays", "activity": "search_activities"}
+
+
+def _id(prefix: str) -> str:
+    return prefix + secrets.token_urlsafe(9)
+
+
+def _busy() -> DomainError:
+    return DomainError(
+        "The server is busy finishing another change to this trip. Nothing was booked.",
+        ["Wait a moment and call book_item again with the same quote_id (it is safe to retry)",
+         "Call get_trip_summary to see the trip as it is now"],
+    )
+
+
+def book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tuple[str, bool]:
+    """Book a quote into a trip. Returns (receipt_id, duplicate)."""
+    try:
+        with session.begin_nested():
+            session.execute(text("SET LOCAL lock_timeout = '2s'"))
+            return _book(session, trip_id=trip_id, quote_id=(quote_id or "").strip(), now=now)
+    except OperationalError as e:
+        if getattr(e.orig, "sqlstate", None) in ("55P03", "57014"):  # lock / statement timeout
+            raise _busy() from None
+        raise
+
+
+def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tuple[str, bool]:
+    trip = trips.lock(session, trip_id)
+
+    # Idempotency first (D21): a retry gets the original receipt even if the quote expired.
+    existing = session.scalar(
+        select(Booking).where(Booking.trip_id == trip.id, Booking.quote_id == quote_id)
+    )
+    if existing is not None:
+        rid = session.scalar(select(Receipt.id).where(
+            Receipt.booking_id == existing.id, Receipt.action == "book"))
+        return rid, True
+
+    if trip.status != "active":
+        raise DomainError(f"Trip {trip.id} is closed, so nothing new can be booked on it.",
+                          ["Call create_trip to start a new trip",
+                           "Call get_trip_summary to see what this trip holds"])
+
+    quote = quote_mod.get_valid_quote(session, quote_id, now)
+    lines = session.scalars(
+        select(QuoteLine).where(QuoteLine.quote_id == quote.id).order_by(QuoteLine.inventory_id)
+    ).all()
+    inv_ids = [l.inventory_id for l in lines]
+
+    clash = session.execute(
+        select(Booking.id, Inventory.title, Inventory.starts_at)
+        .join(BookingLine, BookingLine.booking_id == Booking.id)
+        .join(Inventory, Inventory.id == BookingLine.inventory_id)
+        .where(Booking.trip_id == trip.id, Booking.status == "confirmed",
+               BookingLine.inventory_id.in_(inv_ids))
+        .limit(1)
+    ).first()
+    if clash is not None:
+        raise DomainError(
+            f"This trip already has {clash.title} on {day_label(clash.starts_at.astimezone(IST).date())} "
+            f"booked (booking {clash.id}). Nothing new was booked.",
+            ["Keep the existing booking; call get_trip_summary to see it",
+             "Book a different option from the search results instead"],
+        )
+
+    # Atomic capacity, one line at a time in id order so two bookings never deadlock (D9).
+    for l in lines:
+        left = session.execute(
+            update(Inventory.__table__)
+            .where(Inventory.id == l.inventory_id, Inventory.capacity_left >= l.units)
+            .values(capacity_left=Inventory.capacity_left - l.units)
+            .returning(Inventory.capacity_left)
+        ).scalar()
+        if left is None:
+            raise _sold_out(session, quote, l, now)
+
+    inv = session.execute(
+        select(Inventory.kind, Inventory.title, Inventory.city_code, Inventory.origin_code,
+               Inventory.starts_at, Inventory.ends_at).where(Inventory.id.in_(inv_ids))
+    ).all()
+    booking_id, receipt_id = _id("bk_"), rc.new_receipt_id()
+    session.add(Booking(id=booking_id, trip_id=trip.id, quote_id=quote.id, kind=quote.kind,
+                        total_paise=quote.price_paise))
+    session.flush()
+    session.add_all(BookingLine(booking_id=booking_id, inventory_id=l.inventory_id,
+                                unit_price_paise=l.unit_price_paise, units=l.units)
+                    for l in lines)
+    session.add(TripItem(
+        id=_id("ti_"), trip_id=trip.id, kind=quote.kind, booking_id=booking_id,
+        label=_label(quote, inv), city_code=inv[0].city_code,
+        starts_at=min(i.starts_at for i in inv), ends_at=max(i.ends_at for i in inv),
+    ))
+    session.add(LedgerEntry(trip_id=trip.id, receipt_id=receipt_id, booking_id=booking_id,
+                            entry_type="charge", amount_paise=quote.price_paise))
+    trip.version += 1
+    trip.updated_at = func.now()
+    session.flush()
+
+    # Read-back (D21): the receipt is built from rows re-read from the database.
+    tot = totals(session, trip.id)
+    rc.issue(session, trip_id=trip.id, receipt_id=receipt_id, action="book",
+             booking_id=booking_id, body={
+                 "booking": rc.booking_snapshot(session, booking_id),
+                 "ledger": rc.ledger_snapshot(session, receipt_id),
+                 "totals": tot.as_payload(),
+                 "trip_version": int(session.scalar(
+                     select(Trip.version).where(Trip.id == trip.id))),
+             })
+    return receipt_id, False
+
+
+def _label(quote: Quote, inv: list[Any]) -> str:
+    first = inv[0]
+    if quote.kind == "flight":
+        return (f"{first.title}, {BY_CODE[first.origin_code].name} to "
+                f"{BY_CODE[first.city_code].name}, {quote.units} passenger(s)")
+    if quote.kind == "stay":
+        return f"{first.title}, {len(inv)} night(s), {quote.units} room(s)"
+    return f"{first.title}, {quote.units} participant(s)"
+
+
+def _sold_out(session: Session, quote: Quote, line: QuoteLine, now: datetime) -> DomainError:
+    row = session.execute(select(Inventory).where(Inventory.id == line.inventory_id)).scalar_one()
+    noun = UNIT_NOUN[quote.kind]
+    day = row.starts_at.astimezone(IST).date()
+    lo = datetime(day.year, day.month, day.day, tzinfo=IST)
+    others = select(func.count(func.distinct(Inventory.product_code))).where(
+        Inventory.kind == row.kind, Inventory.city_code == row.city_code,
+        Inventory.starts_at >= lo, Inventory.starts_at < lo + timedelta(days=1),
+        Inventory.starts_at > now, Inventory.capacity_left >= line.units,
+        Inventory.product_code != row.product_code,
+    )
+    if row.origin_code:
+        others = others.where(Inventory.origin_code == row.origin_code)
+    n = session.scalar(others) or 0
+    when = day_label(day) if quote.kind != "flight" else ist(row.starts_at)
+    first = (f"{n} other option(s) that day still have {line.units} {noun}(s) free: run "
+             f"{SEARCH_TOOL[quote.kind]} again for fresh quotes"
+             if n else f"Nothing else that day has room; try {SEARCH_TOOL[quote.kind]} on a nearby date")
+    return DomainError(
+        f"Sold out: {row.title} ({when}) has no {noun}s left for {line.units}; someone else "
+        "booked them first. Nothing was charged.",
+        [first, "Ask the user whether a different time or date works"],
+    )
+
+
+# --- reply built from a fresh read after commit ------------------------------
+
+
+def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
+    """Build the book_item reply only from rows re-read in a new session."""
+    r = session.get(Receipt, receipt_id)
+    if r is None or rc.compute_hash(r.prev_hash, r.payload) != r.hash:
+        return {"ok": False,
+                "error": "The booking was written but its receipt did not verify on read-back.",
+                "alternatives": ["Call verify_receipt with the receipt_id",
+                                 "Call get_trip_summary to check the booking"]}
+    b = rc.booking_snapshot(session, r.booking_id)
+    tot = totals(session, r.trip_id)
+    item = b["item"]
+    kind = b["kind"]
+    units = b["lines"][0]["units"]
+    what = {
+        "flight": f"{item['title']} from {BY_CODE[item['origin_code']].name} to "
+                  f"{BY_CODE[item['city_code']].name} for {units} passenger(s)",
+        "stay": f"{item['title']} for {len(b['lines'])} night(s), {units} room(s)",
+        "activity": f"{item['title']} for {units} participant(s)",
+    }[kind]
+    starts = ist(datetime.fromisoformat(item["starts_at"]))
+    ends = ist(datetime.fromisoformat(item["ends_at"]))
+    out: dict[str, Any] = {
+        "ok": True,
+        "duplicate": duplicate,
+        "message": (
+            f"This quote was already booked on this trip, so here is the original receipt. "
+            f"Nothing new was charged."
+            if duplicate else f"Booked {what}, {inr(b['total_paise'])}."
+        ),
+        "booking": {
+            "booking_id": b["id"],
+            "kind": kind,
+            "what": what,
+            "starts": starts,
+            "ends": ends,
+            "status": b["status"],
+            "price": inr(b["total_paise"]),
+            "source": "sample data",
+        },
+        "receipt": {
+            "receipt_id": r.id,
+            "seq": r.seq,
+            "issued_at": ist(datetime.fromisoformat(r.payload["issued_at"])),
+            "hash": r.hash,
+            "prev_hash": r.prev_hash,
+            "read_back": "Re-read from the database after commit; hash verified.",
+        },
+    }
+    if tot.warning():
+        out["budget_warning"] = tot.warning()
+    out["next_step"] = ("Tell the user what was booked and the remaining budget. "
+                        "verify_receipt(receipt_id) proves the receipt against the database.")
+    out["changed"] = ("Nothing (repeat of an earlier booking)." if duplicate
+                      else f"Added {kind} booking {b['id']}: {inr(b['total_paise'])} charged.")
+    out["trip_total"] = inr(tot.net_paise)
+    out["remaining_budget"] = inr(tot.remaining_paise)
+    return out

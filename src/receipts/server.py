@@ -30,9 +30,13 @@ INSTRUCTIONS = f"""\
 Receipts, Not Promises: plan, book, change and cancel a trip within India.
 All inventory is sample data (synthetic flights, stays and activities) for 10 cities:
 {city_list()}. Travel dates {window_text()}. Prices are in Indian rupees, times in IST.
-Every search result has a quote_id that holds its price for 15 minutes.
+Flow: create_trip (budget) -> search_flights / search_stays / search_activities ->
+book_item(trip_id, quote_id) -> get_trip_summary / get_ledger -> verify_receipt(receipt_id).
+Every search result has a quote_id that holds its price for 15 minutes. Every booking returns
+a receipt re-read from the database, chained by hash to the trip's earlier receipts.
 Every result has ok: true or ok: false. When ok is false, tell the user the error in plain
-words and offer the alternatives it lists. No login is needed."""
+words and offer the alternatives it lists. After each booking, tell the user what changed,
+the trip total and the remaining budget. No login is needed."""
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
@@ -180,6 +184,167 @@ def search_activities(
         s, city=city, date=date, participants=participants, category=category,
         max_price_rupees=max_price_rupees, sort_by=sort_by, limit=limit, now=_now(),
     ))
+
+
+TripArg = Annotated[str, Field(description="The trip_id from create_trip, e.g. 'trp_Ab3...'.")]
+WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True,
+                        openWorldHint=False)
+
+
+def _in_session(fn: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
+    from receipts.db import session_scope
+
+    with session_scope() as session:
+        return fn(session)
+
+
+@mcp.tool(
+    description=(
+        "Start a new trip with a total budget. Call this once, before booking anything. "
+        "Arguments: budget_rupees (total for the whole trip, in rupees), travellers (1-9), "
+        "optional home_city, optional label (a short name such as 'Goa New Year') and optional "
+        "preferences (free text such as 'vegetarian, no early flights'). Returns the trip_id, "
+        "which is the only key to this trip: keep it and pass it to every later call. Also "
+        "returns receipt #1 of the trip's receipt chain. Invalid input returns ok: false with a "
+        "plain reason."
+    ),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
+                                openWorldHint=False),
+)
+@safe_tool
+def create_trip(
+    budget_rupees: Annotated[float, Field(description="Total trip budget in rupees, e.g. 60000.")],
+    travellers: Annotated[int, Field(description="Number of people travelling, 1 to 9.")] = 1,
+    home_city: Annotated[str | None, Field(description="Optional city the trip starts from.")] = None,
+    label: Annotated[str | None, Field(description="Optional short name for the trip.")] = None,
+    preferences: Annotated[
+        str | None, Field(description="Optional free-text preferences, up to 500 characters.")
+    ] = None,
+) -> dict[str, Any]:
+    from receipts.domain import trips
+
+    receipt_id = _in_session(lambda s: {"rid": trips.create(
+        s, budget_rupees=budget_rupees, travellers=travellers, home_city=home_city,
+        label=label, preferences=preferences, now=_now())})["rid"]
+
+    def read_back(s: Any) -> dict[str, Any]:
+        from receipts.domain.ledger import totals
+        from receipts.models import Receipt
+
+        r = s.get(Receipt, receipt_id)
+        tot = totals(s, r.trip_id)
+        return {
+            "ok": True,
+            "trip_id": r.trip_id,
+            "message": (f"Trip created with a budget of {tot.display()['budget']} for "
+                        f"{r.payload['trip']['preferences']['travellers']} traveller(s)."),
+            "receipt": {"receipt_id": r.id, "seq": r.seq, "hash": r.hash,
+                        "read_back": "Re-read from the database after commit."},
+            "next_step": ("Save the trip_id. Search with search_flights, search_stays or "
+                          "search_activities, then book with book_item(trip_id, quote_id)."),
+            "changed": "Created the trip.",
+            "trip_total": tot.display()["trip_total"],
+            "remaining_budget": tot.display()["remaining_budget"],
+        }
+
+    return _in_session(read_back)
+
+
+@mcp.tool(
+    description=(
+        "Book one search result into a trip. Arguments: trip_id (from create_trip) and quote_id "
+        "(from search_flights, search_stays or search_activities, valid for 15 minutes). "
+        "Safe to retry: booking the same quote on the same trip again returns the original "
+        "receipt with duplicate: true and charges nothing. Returns the booking, a receipt "
+        "re-read from the database after commit (receipt_id, hash), and ends with changed, "
+        "trip_total and remaining_budget. If the booking takes the trip over budget it still "
+        "goes through and budget_warning explains by how much; tell the user. Fails with "
+        "ok: false and a plain reason if the trip or quote is unknown, the quote expired, the "
+        "item sold out, or the trip already has that item."
+    ),
+    annotations=WRITE,
+)
+@safe_tool
+def book_item(
+    trip_id: TripArg,
+    quote_id: Annotated[str, Field(description="The quote_id of the option to book, e.g. 'q_Xy1...'.")],
+) -> dict[str, Any]:
+    from receipts.domain import booking
+
+    receipt_id, duplicate = _in_session(lambda s: booking.book(
+        s, trip_id=trip_id, quote_id=quote_id, now=_now()))
+    try:
+        return _in_session(lambda s: booking.reply(s, receipt_id, duplicate))
+    except Exception:
+        logging.getLogger("receipts").exception("read-back failed for %s", receipt_id)
+        return {
+            "ok": False,
+            "error": (f"The booking was saved with receipt {receipt_id}, but reading it back "
+                      "failed. Do not book it again."),
+            "alternatives": [f"Call verify_receipt with receipt_id {receipt_id}",
+                             "Call get_trip_summary to see the booking"],
+        }
+
+
+@mcp.tool(
+    description=(
+        "Show a trip: every booked item with its status, price, booking_id and receipt_id, "
+        "plus budget, spent, refunded, trip_total and remaining_budget (worked out from the "
+        "ledger), and whether the receipt chain is intact. Argument: trip_id. Use it whenever "
+        "the user asks what is booked or how much is left."
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def get_trip_summary(trip_id: TripArg) -> dict[str, Any]:
+    from receipts.domain import trips
+
+    return _in_session(lambda s: trips.summary(s, trip_id))
+
+
+@mcp.tool(
+    description=(
+        "List a trip's full audit trail: every receipt in order (seq, receipt_id, action, hash, "
+        "prev_hash) and every ledger entry (charge or refund, amount, booking_id), with totals "
+        "and a one-line check that charges minus refunds equals the trip total. Argument: "
+        "trip_id. Use it when the user wants to audit the money. The same data is available as "
+        "the resource trip://{trip_id}/ledger."
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def get_ledger(trip_id: TripArg) -> dict[str, Any]:
+    from receipts.domain import trips
+
+    return _in_session(lambda s: trips.ledger(s, trip_id))
+
+
+@mcp.resource("trip://{trip_id}/ledger", name="trip_ledger", mime_type="application/json",
+              description="Receipts and ledger entries for one trip (same as get_ledger).")
+def ledger_resource(trip_id: str) -> str:
+    import json
+
+    return json.dumps(get_ledger(trip_id), ensure_ascii=False)
+
+
+@mcp.tool(
+    description=(
+        "Prove a receipt is genuine. Argument: receipt_id (from create_trip or book_item). "
+        "Re-reads the database and checks that (1) the receipt still matches its hash, (2) the "
+        "chain of receipts for its trip links correctly from the start up to it, and (3) the "
+        "ledger entries and booking it records still match the database. Returns valid: true "
+        "or false, a plain summary, and each check with its result. An unknown receipt_id "
+        "returns ok: false."
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def verify_receipt(
+    receipt_id: Annotated[str, Field(description="The receipt_id to check, e.g. 'rc_Qw9...'.")],
+) -> dict[str, Any]:
+    from receipts.domain import receipts as rc
+
+    return _in_session(lambda s: rc.verify(s, receipt_id))
 
 
 @mcp.custom_route("/health", methods=["GET"])

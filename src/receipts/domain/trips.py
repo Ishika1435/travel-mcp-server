@@ -1,0 +1,194 @@
+"""Trips: create, lock for writing, summarise, list the ledger (D6, D20)."""
+
+from __future__ import annotations
+
+import secrets
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from receipts.domain import receipts as rc
+from receipts.domain.cities import BY_CODE, resolve_city
+from receipts.domain.formatting import check_count, inr, ist
+from receipts.domain.ledger import totals
+from receipts.errors import DomainError
+from receipts.models import Booking, LedgerEntry, Receipt, Trip, TripItem
+
+MAX_BUDGET_RUPEES = 1_00_00_000  # ₹1 crore
+
+
+def new_trip_id() -> str:
+    return "trp_" + secrets.token_urlsafe(16)
+
+
+def _unknown(trip_id: str) -> DomainError:
+    return DomainError(
+        f"I can't find trip '{trip_id}'. Trip ids look like trp_ followed by 22 characters "
+        "and come from create_trip.",
+        ["Check the trip_id was copied exactly",
+         "Call create_trip to start a new trip"],
+    )
+
+
+def get(session: Session, trip_id: str) -> Trip:
+    t = session.get(Trip, (trip_id or "").strip())
+    if t is None:
+        raise _unknown(trip_id)
+    return t
+
+
+def lock(session: Session, trip_id: str) -> Trip:
+    """Fetch the trip with SELECT ... FOR UPDATE so writes to one trip run one at a time."""
+    t = session.scalar(
+        select(Trip).where(Trip.id == (trip_id or "").strip())
+        .with_for_update().execution_options(populate_existing=True)
+    )
+    if t is None:
+        raise _unknown(trip_id)
+    return t
+
+
+def create(session: Session, *, budget_rupees: float, travellers: int, home_city: str | None,
+           label: str | None, preferences: str | None, now: datetime) -> str:
+    """Create the trip and its first receipt. Returns the receipt id."""
+    try:
+        budget = float(budget_rupees)
+    except (TypeError, ValueError):
+        budget = -1
+    if not (0 < budget <= MAX_BUDGET_RUPEES):
+        raise DomainError(
+            f"The budget must be an amount in rupees above 0 and up to "
+            f"{inr(MAX_BUDGET_RUPEES * 100)}; got {budget_rupees!r}.",
+            ["Ask the user for their total trip budget in rupees",
+             "Use a rough figure such as 50000 and change it later"],
+        )
+    n = check_count(travellers, "travellers", 1, 9)
+    prefs: dict[str, Any] = {"travellers": n}
+    if home_city:
+        prefs["home_city"] = resolve_city(home_city, "home city").code
+    for key, value, cap in (("label", label, 80), ("notes", preferences, 500)):
+        if value:
+            v = " ".join(str(value).split())
+            if len(v) > cap:
+                raise DomainError(
+                    f"The {key} is {len(v)} characters; keep it under {cap}.",
+                    [f"Shorten the {key}", f"Leave the {key} out"],
+                )
+            prefs[key] = v
+
+    trip_id = new_trip_id()
+    session.add(Trip(id=trip_id, budget_paise=int(round(budget * 100)), preferences=prefs))
+    session.flush()
+    t = lock(session, trip_id)
+    receipt_id = rc.new_receipt_id()
+    rc.issue(session, trip_id=trip_id, receipt_id=receipt_id, action="create_trip",
+             booking_id=None, body={
+                 "trip": {"budget_paise": t.budget_paise, "preferences": t.preferences,
+                          "status": t.status, "version": t.version},
+                 "ledger": [],
+                 "totals": totals(session, trip_id).as_payload(),
+                 "trip_version": t.version,
+             })
+    return receipt_id
+
+
+def _when(item: TripItem) -> str:
+    start, end = ist(item.starts_at), ist(item.ends_at)
+    return f"{start} to {end}"
+
+
+def summary(session: Session, trip_id: str) -> dict[str, Any]:
+    t = get(session, trip_id)
+    rows = session.execute(
+        select(TripItem, Booking, Receipt.id)
+        .join(Booking, Booking.id == TripItem.booking_id, isouter=True)
+        .join(Receipt, (Receipt.booking_id == Booking.id) & (Receipt.action == "book"),
+              isouter=True)
+        .where(TripItem.trip_id == t.id)
+        .order_by(TripItem.starts_at)
+    ).all()
+    items = []
+    for item, booking, receipt_id in rows:
+        items.append({
+            "item_id": item.id,
+            "kind": item.kind,
+            "what": item.label,
+            "city": BY_CODE[item.city_code].name,
+            "when": _when(item),
+            "status": item.status,
+            "booking_id": booking.id if booking else None,
+            "amount": inr(booking.total_paise) if booking else None,
+            "receipt_id": receipt_id,
+            "depends_on": item.depends_on,
+        })
+    tot = totals(session, t.id)
+    n_receipts = session.scalar(select(func.count()).where(Receipt.trip_id == t.id))
+    problems = rc.chain_problems(session, t.id)
+    prefs = t.preferences or {}
+    out: dict[str, Any] = {
+        "ok": True,
+        "source": "sample data",
+        "trip_id": t.id,
+        "label": prefs.get("label"),
+        "travellers": prefs.get("travellers"),
+        "home_city": BY_CODE[prefs["home_city"]].name if prefs.get("home_city") else None,
+        "notes": prefs.get("notes"),
+        "status": t.status,
+        "version": t.version,
+        "items": items,
+        "item_count": len(items),
+        "receipts": n_receipts,
+        "receipt_chain": "intact" if not problems else "BROKEN: " + "; ".join(problems),
+    }
+    if tot.warning():
+        out["budget_warning"] = tot.warning()
+    out.update(tot.display())
+    return out
+
+
+def ledger(session: Session, trip_id: str) -> dict[str, Any]:
+    t = get(session, trip_id)
+    receipts = session.scalars(
+        select(Receipt).where(Receipt.trip_id == t.id).order_by(Receipt.seq)
+    ).all()
+    entries = session.scalars(
+        select(LedgerEntry).where(LedgerEntry.trip_id == t.id).order_by(LedgerEntry.id)
+    ).all()
+    problems = rc.chain_problems(session, t.id)
+    tot = totals(session, t.id)
+    out: dict[str, Any] = {
+        "ok": True,
+        "trip_id": t.id,
+        "receipt_chain": "intact" if not problems else "BROKEN: " + "; ".join(problems),
+        "receipts": [
+            {
+                "seq": r.seq,
+                "receipt_id": r.id,
+                "action": r.action,
+                "issued_at": ist(datetime.fromisoformat(r.payload["issued_at"])),
+                "booking_id": r.booking_id,
+                "hash": r.hash,
+                "prev_hash": r.prev_hash,
+            }
+            for r in receipts
+        ],
+        "entries": [
+            {
+                "entry_id": e.id,
+                "type": e.entry_type,
+                "amount": inr(e.amount_paise),
+                "amount_inr": e.amount_paise // 100,
+                "booking_id": e.booking_id,
+                "receipt_id": e.receipt_id,
+                "at": ist(e.created_at),
+            }
+            for e in entries
+        ],
+        "check": (f"Charges {inr(tot.charged_paise)} minus refunds {inr(tot.refunded_paise)} "
+                  f"= trip total {inr(tot.net_paise)}; budget {inr(tot.budget_paise)} leaves "
+                  f"{inr(tot.remaining_paise)}."),
+    }
+    out.update(tot.display())
+    return out

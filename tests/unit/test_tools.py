@@ -6,7 +6,8 @@ from mcp import Client
 
 from receipts.server import mcp
 
-EXPECTED = {"ping", "search_flights", "search_stays", "search_activities"}
+EXPECTED = {"ping", "search_flights", "search_stays", "search_activities", "create_trip",
+            "book_item", "get_trip_summary", "get_ledger", "verify_receipt"}
 
 
 async def test_tools_listed_with_descriptions():
@@ -16,10 +17,23 @@ async def test_tools_listed_with_descriptions():
     for name in EXPECTED - {"ping"}:
         t = tools[name]
         assert len(t.description) > 200, name
-        assert "quote_id" in t.description and "ok: false" in t.description
         for arg, schema in t.input_schema["properties"].items():
             assert schema.get("description"), f"{name}.{arg} has no description"
-        assert t.annotations.read_only_hint is True
+    for name in ("search_flights", "search_stays", "search_activities"):
+        assert "quote_id" in tools[name].description and "ok: false" in tools[name].description
+    for name in ("search_flights", "search_stays", "search_activities", "get_trip_summary",
+                 "get_ledger", "verify_receipt"):
+        assert tools[name].annotations.read_only_hint is True, name
+    for name in ("create_trip", "book_item"):
+        assert tools[name].annotations.read_only_hint is False, name
+    assert "book_item" in tools["create_trip"].description
+    assert "duplicate" in tools["book_item"].description
+
+
+async def test_ledger_resource_template_is_listed():
+    async with Client(mcp) as client:
+        templates = (await client.list_resource_templates()).resource_templates
+    assert any(t.uri_template == "trip://{trip_id}/ledger" for t in templates)
 
 
 async def test_ping_in_process():

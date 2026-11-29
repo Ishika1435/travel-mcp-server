@@ -24,10 +24,9 @@ from receipts.domain.inventory import InventoryProvider, Offer, SyntheticProvide
 from receipts.errors import DomainError
 
 SOURCE = "sample data"
-# TODO(S3): point at book_item once it is live.
 NEXT_STEP = (
-    "Show the user the options. Each quote_id holds its price for 15 minutes; "
-    "booking tools arrive in the next release and will take the quote_id."
+    "Show the user the options. To book one, call book_item(trip_id, quote_id) within "
+    "15 minutes, while the quote holds its price. No trip yet? Call create_trip first."
 )
 ACTIVITY_CATEGORIES = ("food", "heritage", "culture", "nature", "adventure")
 
