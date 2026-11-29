@@ -12,10 +12,11 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from receipts.domain import capacity, itinerary
 from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain import trips
@@ -28,6 +29,7 @@ from receipts.models import (
     Booking, BookingLine, Inventory, LedgerEntry, Quote, QuoteLine, Receipt, Trip, TripItem,
 )
 
+MAX_ITEMS = 50  # D6
 UNIT_NOUN = {"flight": "seat", "stay": "room", "activity": "spot"}
 SEARCH_TOOL = {"flight": "search_flights", "stay": "search_stays", "activity": "search_activities"}
 
@@ -95,16 +97,21 @@ def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tu
              "Book a different option from the search results instead"],
         )
 
-    # Atomic capacity, one line at a time in id order so two bookings never deadlock (D9).
-    for l in lines:
-        left = session.execute(
-            update(Inventory.__table__)
-            .where(Inventory.id == l.inventory_id, Inventory.capacity_left >= l.units)
-            .values(capacity_left=Inventory.capacity_left - l.units)
-            .returning(Inventory.capacity_left)
-        ).scalar()
-        if left is None:
-            raise _sold_out(session, quote, l, now)
+    active = session.scalar(select(func.count()).select_from(TripItem).where(
+        TripItem.trip_id == trip.id, TripItem.status != "cancelled"))
+    if active >= MAX_ITEMS:
+        raise DomainError(
+            f"This trip already has {active} items, the most one trip can hold. Nothing was booked.",
+            ["Cancel something first with preview_change and cancel_booking",
+             "Start another trip with create_trip"],
+        )
+
+    # Atomic capacity in id order, so two bookings never deadlock (D9).
+    try:
+        capacity.apply(session, capacity.net(take=[(l.inventory_id, l.units) for l in lines]))
+    except capacity.SoldOut as e:
+        line = next(l for l in lines if l.inventory_id == e.inventory_id)
+        raise _sold_out(session, quote, line, now) from None
 
     inv = session.execute(
         select(Inventory.kind, Inventory.title, Inventory.city_code, Inventory.origin_code,
@@ -127,6 +134,7 @@ def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tu
     trip.version += 1
     trip.updated_at = func.now()
     session.flush()
+    itinerary.relink(session, trip.id)
 
     # Read-back (D21): the receipt is built from rows re-read from the database.
     tot = totals(session, trip.id)
