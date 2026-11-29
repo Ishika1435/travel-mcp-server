@@ -239,3 +239,80 @@ in step 1, ChatGPT by step 3.
   `gh run watch`.
 - Postgres internals can't be tested from the deployed URL, so they belong in `tests/unit`.
 - `scripts/smoke.py` needs only httpx and still runs locally against the deployed URL.
+
+## D16 Inventory model (30 Nov 2026)
+**Decision.**
+- There is one `inventory` table for flights, stays and activities, with
+  `kind ∈ {flight, stay, activity}`.
+  - Common columns: `product_code`, `city_code`, `origin_code` (flights only),
+    `starts_at`/`ends_at` (timestamptz), `price_paise`, `capacity_total`, `capacity_left`
+    (CHECK 0 ≤ left ≤ total) and `rating`.
+  - Anything specific to one kind goes in `attrs` JSONB.
+- **A stay is one row per hotel per night.** Booking a 3-night stay takes the 3 night rows.
+- `search_stays` groups a hotel's nights. A hotel is offered only if every night has
+  `capacity_left ≥ rooms`.
+- Rooms = ceil(guests / 2).
+
+**Why.**
+- Capacity updates (D9), quote lines and booking lines each need a single FK and the same
+  `UPDATE`.
+- Rows per night model real hotel capacity: a hotel can be full on 31 Dec and free on 30 Dec,
+  which a row per stay can't express.
+
+**Consequence.**
+- A stay quote or booking has several lines, which is why there are `quote_lines` and
+  `booking_lines`.
+- Searches filter on indexed columns, never on JSONB.
+
+## D17 Quote ids (refines D7, 30 Nov 2026)
+**Decision.**
+- Every search result gets its own quote row:
+  - id = `q_` + `secrets.token_urlsafe(12)`.
+  - It records the kind, the product, the units (passengers, rooms or participants), the
+    total `price_paise` it was quoted at, and the normalised search params.
+  - It has `quote_lines`, one per inventory row.
+  - `expires_at` = now + 15 min.
+- Quotes aren't tied to a trip; `book_item` binds them to one in S3.
+- An expired or unknown quote gives a plain error. For an expired quote, the error gives the
+  current price next to the quoted price.
+- Cleanup: about 1 search in 50 deletes unbooked quotes that expired more than 24 h ago.
+
+**Options considered.**
+- Quotes as stateless signed tokens (HMAC). Searches would write nothing, but quotes couldn't
+  be listed or audited, and it contradicts D7.
+- Reusing one quote per inventory row and price. Fewer rows, but two judges would share a quote.
+
+**Consequence.** A search writes about 8 small rows. That's fine within the 1 GB free
+Postgres (D1).
+
+## D18 Seeding on deploy (30 Nov 2026)
+**Decision.**
+- The container runs `python -m receipts.startup` before uvicorn. It takes Postgres advisory
+  lock 4242, runs `alembic upgrade head`, then seeds the inventory.
+- Seeding is skipped if `seed_meta.inventory_checksum` already matches the checksum of the
+  generated data.
+- If the checksum differs and no bookings exist yet, the inventory is replaced.
+- If bookings exist, startup logs a warning and leaves the data alone. The global reseed is the
+  `python -m receipts.reseed --yes` CLI. It replaces `scripts/reseed` in the plan and is still not
+  an MCP tool (D6).
+- Generation is pure and deterministic. Each row gets its own `random.Random(f"{SEED}:{key}")`,
+  so the same seed always gives byte-identical data, whatever order the rows are generated in.
+
+**Why.** Render's pre-deploy command isn't available on the free plan, and the free Postgres has
+no backups, so the data must always be reproducible from code.
+
+## D19 Search inputs and outputs (30 Nov 2026)
+**Decision.**
+- **Cities:** a city can be given by name, IATA code or common alias (Bombay, Bangalore,
+  Calcutta, Madras, New Delhi), in any case. An unknown city gives an error with the closest
+  match and the list of 10 cities.
+- **Dates:** `YYYY-MM-DD`. Dates before today in IST, or outside 1 Dec 2026 – 31 Mar 2027, give
+  errors. Departures earlier today are excluded.
+- **No results:** `ok: true, count: 0`, with a plain message and two alternatives (nearby
+  dates, a connecting route via a hub, or the cheapest price that day). It's an answer, not
+  a failure.
+- **Names:** airlines and hotels have fictional names, so sample data never imitates a real
+  brand. Activities use real landmarks.
+- **Search tools** are marked read-only. The quote rows they write are an implementation detail.
+- **Timing:** every result reports `server_ms`, so the 2-second budget can be checked from the
+  deployed server.
