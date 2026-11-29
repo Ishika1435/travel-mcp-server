@@ -392,6 +392,26 @@ def cancel_booking(
 
 @mcp.tool(
     description=(
+        "Reset ONE trip to empty so a test can start fresh. Argument: trip_id (exactly one, "
+        "from create_trip). Removes that trip's bookings, receipts, ledger entries and "
+        "previews, gives their seats and rooms back, keeps the budget and preferences, and "
+        "starts a new receipt chain at receipt #1. It never touches any other trip, and it "
+        "refuses anything that is not a single valid trip_id (such as 'all'). Use it only when "
+        "the user asks to reset or start over."
+    ),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True,
+                                openWorldHint=False),
+)
+@safe_tool
+def reset_demo_data(trip_id: TripArg) -> dict[str, Any]:
+    from receipts.domain import reset
+
+    receipt_id, counts = _in_session(lambda s: reset.reset(s, trip_id, _now()))
+    return _in_session(lambda s: reset.reply(s, receipt_id, counts))
+
+
+@mcp.tool(
+    description=(
         "Show a trip: every booked item with its status, price, booking_id and receipt_id, "
         "plus budget, spent, refunded, trip_total and remaining_budget (worked out from the "
         "ledger), and whether the receipt chain is intact. Argument: trip_id. Use it whenever "
