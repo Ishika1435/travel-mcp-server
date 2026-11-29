@@ -28,8 +28,10 @@ def check_trip_id(trip_id: Any) -> str:
     if not isinstance(trip_id, str) or not TRIP_ID.fullmatch(trip_id.strip()):
         raise DomainError(
             f"reset_demo_data only resets one trip, given by its exact trip_id (trp_ followed by "
-            f"22 characters). '{trip_id}' is not a trip_id, so nothing was reset.",
-            ["Pass the trip_id from create_trip or get_trip_summary",
+            f"22 characters). '{trip_id}' is not a trip_id, so nothing was reset. There is no "
+            "way to reset all trips from here.",
+            ["If the user asked to reset everything, reset only their current trip by passing "
+             "its trip_id, and tell them only that trip was reset",
              "To start completely fresh, call create_trip for a new trip"],
         )
     return trip_id.strip()
@@ -96,10 +98,14 @@ def reply(session: Session, receipt_id: str, counts: dict[str, int]) -> dict[str
         "message": (f"Trip {r.trip_id} is reset: {counts['bookings']} booking(s) removed and "
                     f"{counts['units_released']} seat(s), room(s) or spot(s) given back. The "
                     "budget and preferences are kept. No other trip was touched."),
+        "scope": ("Only this one trip was reset. There is no way to reset all trips from here, "
+                  "and other trips are never affected."),
         "removed": counts,
         "receipt": receipt_view(r),
         "receipt_line": receipt_line(r.id, r.seq),
-        "next_step": "The trip is empty again. Search and book as if it were new.",
+        "next_step": ("Tell the user that only this trip was reset (if they asked to reset "
+                      "everything, explain that resetting all trips isn't possible here). The "
+                      "trip is empty again: search and book as if it were new."),
         "changed": f"Reset trip {r.trip_id} to empty.",
         "trip_total": tot.display()["trip_total"],
         "remaining_budget": tot.display()["remaining_budget"],

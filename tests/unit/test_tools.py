@@ -65,3 +65,16 @@ async def test_book_item_description_sets_intent_and_receipt_rules():
     assert "ask before booking" in d
     assert "receipt_id and its receipt number" in d
     assert "verify_receipt" in d
+
+
+async def test_reset_wording_rules_out_a_system_wide_reset():
+    """D29: a live Claude test offered a 'system-wide demo reset'; no such thing exists."""
+    from receipts.server import INSTRUCTIONS
+
+    async with Client(mcp) as client:
+        d = {t.name: t for t in (await client.list_tools()).tools}["reset_demo_data"].description
+    assert d.startswith("Reset exactly one trip, given by trip_id")
+    assert "There is no way to reset all trips from here" in d
+    assert ("If the user asks to reset everything, reset only the current trip and tell them "
+            "that only this trip was reset") in d
+    assert "never offer a system-wide reset" in INSTRUCTIONS

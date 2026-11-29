@@ -36,7 +36,8 @@ Every search result has a quote_id that holds its price for 15 minutes. Every bo
 a receipt re-read from the database, chained by hash to the trip's earlier receipts.
 Every result has ok: true or ok: false. When ok is false, tell the user the error in plain
 words and offer the alternatives it lists. After each booking, tell the user what changed,
-the trip total and the remaining budget. No login is needed."""
+the trip total and the remaining budget. reset_demo_data resets exactly one trip by trip_id;
+there is no way to reset all trips, so never offer a system-wide reset. No login is needed."""
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
@@ -399,12 +400,15 @@ def cancel_booking(
 
 @mcp.tool(
     description=(
-        "Reset ONE trip to empty so a test can start fresh. Argument: trip_id (exactly one, "
-        "from create_trip). Removes that trip's bookings, receipts, ledger entries and "
-        "previews, gives their seats and rooms back, keeps the budget and preferences, and "
-        "starts a new receipt chain at receipt #1. It never touches any other trip, and it "
-        "refuses anything that is not a single valid trip_id (such as 'all'). Use it only when "
-        "the user asks to reset or start over."
+        "Reset exactly one trip, given by trip_id, to empty so a test can start fresh. "
+        "Argument: trip_id (exactly one, from create_trip). Removes that trip's bookings, "
+        "receipts, ledger entries and previews, gives their seats and rooms back, keeps the "
+        "budget and preferences, and starts a new receipt chain at receipt #1. It never touches "
+        "any other trip. There is no way to reset all trips from here: no tool, option or mode "
+        "does that, and other people's trips cannot be cleared. If the user asks to reset "
+        "everything, reset only the current trip and tell them that only this trip was reset. "
+        "Anything that is not a single valid trip_id (such as 'all') is refused. Use it only "
+        "when the user asks to reset or start over."
     ),
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True,
                                 openWorldHint=False),

@@ -508,3 +508,18 @@ saturating the free instance. A judge using an assistant (1–2 calls a second) 
   3. Reset `version` to 1, keeping the budget and preferences.
   4. Start a new chain with receipt #1, action `reset_demo_data`.
 - Quotes aren't tied to trips, so it doesn't touch them.
+
+## D29 Reset wording: one trip, never "everything" (refines D28, 30 Nov 2026)
+**Decision.** Assistants are told plainly that `reset_demo_data` resets exactly one trip, given
+by trip_id, and that there is no way to reset all trips from here. The wording appears in:
+- the tool description
+- the server instructions ("never offer a system-wide reset")
+- the refusal for ids like `all`
+- the reply's `scope` and `next_step`
+
+If the user asks to reset everything, the assistant resets only the current trip and says
+that only that trip was reset.
+
+**Why.** In a live Claude test, "reset everything" made the assistant offer a "system-wide
+demo reset that may clear every other trip's data". No such tool exists, and the server can't
+do it. That made the promise false, and it was alarming in a shared demo.

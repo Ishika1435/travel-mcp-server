@@ -119,3 +119,17 @@ def test_reset_reply_says_no_other_trip_touched(db, now):
     assert "No other trip was touched" in out["message"]
     assert list(out)[-3:] == ["changed", "trip_total", "remaining_budget"]
     assert out["trip_total"] == "₹0"
+
+
+def test_reset_reply_and_refusal_rule_out_resetting_everything(db, now):
+    """D29: the reply and the refusal both say plainly that only one trip can be reset."""
+    a = trip_with_bookings(db, now)
+    rid, counts = reset.reset(db, a, now)
+    out = reset.reply(db, rid, counts)
+    assert out["scope"] == ("Only this one trip was reset. There is no way to reset all trips "
+                            "from here, and other trips are never affected.")
+    assert "only this trip was reset" in out["next_step"]
+    with pytest.raises(DomainError) as e:
+        reset.reset(db, "everything", now)
+    assert "There is no way to reset all trips from here." in e.value.message
+    assert "reset only their current trip" in e.value.alternatives[0]
