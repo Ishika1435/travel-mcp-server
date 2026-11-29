@@ -43,3 +43,32 @@ def test_capacity_cannot_go_negative(migrated: Engine):
                 "'p','t','ZZZ', now(), now() + interval '1 hour', 100, 1, -1)"
             ))
         trans.rollback()
+
+
+def test_receipts_reject_updates(migrated: Engine):
+    """D20: receipts are append-only at the database level."""
+    import pytest
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    with migrated.connect() as conn:
+        trans = conn.begin()
+        conn.execute(text("INSERT INTO trips (id, budget_paise) VALUES ('trp_t', 100)"))
+        conn.execute(text(
+            "INSERT INTO receipts (id, trip_id, seq, action, payload, prev_hash, hash) "
+            "VALUES ('r_t', 'trp_t', 1, 'create_trip', '{}', 'a', 'b')"
+        ))
+        with pytest.raises(DBAPIError, match="append-only"):
+            conn.execute(text("UPDATE receipts SET hash = 'c' WHERE id = 'r_t'"))
+        trans.rollback()
+
+
+def test_ledger_receipt_fk_is_deferred(migrated: Engine):
+    from sqlalchemy import text
+
+    with migrated.connect() as conn:
+        row = conn.execute(text(
+            "SELECT condeferrable, condeferred FROM pg_constraint "
+            "WHERE conname = 'fk_ledger_entries_receipt_id_receipts'"
+        )).one()
+    assert row == (True, True)

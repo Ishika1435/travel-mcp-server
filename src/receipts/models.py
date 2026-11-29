@@ -254,7 +254,10 @@ class LedgerEntry(Base):
     )
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     trip_id: Mapped[str] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"))
-    receipt_id: Mapped[str] = mapped_column(ForeignKey("receipts.id"))
+    # Deferred so entries can be written and re-read before their receipt is inserted (D20).
+    receipt_id: Mapped[str] = mapped_column(
+        ForeignKey("receipts.id", deferrable=True, initially="DEFERRED")
+    )
     booking_id: Mapped[str | None] = mapped_column(ForeignKey("bookings.id"), nullable=True)
     entry_type: Mapped[str] = mapped_column(String(10))
     amount_paise: Mapped[int] = mapped_column(BigInteger)
