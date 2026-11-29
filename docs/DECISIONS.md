@@ -402,3 +402,107 @@ ever double-charge or oversell.
 `over_budget: true`. The earlier plan was to block with an error and offer two cheaper
 alternatives; Ishika decided against blocking. The assistant is expected to tell the user and
 offer to change or cancel the booking.
+
+## D23 Approval model (refines D3, 30 Nov 2026)
+**Decision.**
+- **Booking needs explicit intent.** `book_item`'s description tells assistants to call it only
+  when the user has clearly asked to book ("book the cheapest", "yes, book it"). If the user
+  only asked to search or plan, the assistant shows the options and asks first.
+- **Changes and cancellations are preview-then-approve:**
+  - `preview_change(trip_id, booking_id, action, new_quote_id?)` writes only a `previews` row.
+    It stores:
+    - the trip `version` at that moment
+    - the action and the target booking
+    - the old booking, the new quote, the refund, the charge, the net, the policy line, the
+      projected totals, and the dependent items
+    - `expires_at`: 15 minutes, or sooner if the new quote expires sooner
+  - `change_booking` and `cancel_booking` require that `preview_id`. Inside the trip lock they
+    check, in this order:
+    1. Already used? Return the original receipt with `duplicate: true`. This comes first because
+       applying a preview bumps the version.
+    2. Version differs? Reject as stale: "run preview_change again".
+    3. Expired? Reject.
+    4. Otherwise apply exactly the amounts stored in the preview, then set `consumed_at` and
+       `result_receipt_id`.
+  - A missing `preview_id` gets the plain error "run preview_change first".
+- **Receipts in replies:** every write reply carries `receipt_line`, a sentence with the
+  receipt id, its number in the trip's chain and the fact that it was re-read from the
+  database. `next_step` tells the assistant to pass that on and offer `verify_receipt`. This
+  came from the first live Claude test, where the assistant didn't mention the receipt.
+
+**Options considered.** A version per booking, so unrelated writes wouldn't invalidate a
+preview. More previews would survive, but it's easy to miss a dependency. One trip-wide
+version is impossible to get wrong.
+
+## D24 Change model: ledger and capacity (30 Nov 2026)
+**Decision.**
+- A change is one transaction and one `change` receipt:
+  - The old booking's status becomes `replaced`, and it gets a `refund` ledger entry under
+    D25.
+  - A new booking is created with a `charge` for its quoted price.
+  - The reply shows net = charge − refund.
+- The trip item keeps its id and points at the new booking, so its dependents stay attached.
+- **Capacity:**
+  - One net change is worked out per inventory row (new units minus old units).
+  - The changes are applied in inventory-id order, each as
+    `UPDATE … WHERE capacity_left - :d BETWEEN 0 AND capacity_total`.
+  - Rows shared by the old and new booking cancel out, so extending a stay never needs spare
+    rooms for the nights already held.
+  - Released units stay row-locked until commit.
+  - If the new item is sold out, everything rolls back and the old booking is unchanged.
+- **Rules:** the new quote must be the same kind as the old booking, and must not be inventory
+  the trip already holds.
+
+## D25 Refund policy for sample data (30 Nov 2026)
+**Decision.**
+- Full refund if cancelled at least 48 hours before the item starts.
+- 50% within 48 hours.
+- Nothing once it has started.
+- The same rule applies to the old booking in a change.
+- Amounts round down to whole rupees.
+- The policy is stated in one line in every preview and every cancel or change reply.
+
+## D26 Dependencies between trip items (refines D4, 30 Nov 2026)
+**Decision.** After every write, the server recomputes `depends_on` for all of the trip's active
+(not cancelled) items:
+- A **flight** is a root and depends on nothing.
+- A **stay** depends on the latest flight that arrives in its city on the check-in date or the
+  day before.
+- An **activity** depends on the stay in its city that covers its start time. If there isn't
+  one, it depends on a flight arriving in that city earlier the same day.
+
+A recursive CTE returns all of an item's descendants. Previews list them now; `break_my_trip`
+(S5) will repair them in that order.
+
+**Why.** Recomputing gives the right tree whatever order things were booked in, for example a
+hotel booked before its flight.
+
+## D27 Rate limits (refines D6, 30 Nov 2026)
+**Decision.** In-memory token buckets, set far above what a person can reach in a live chat:
+
+| Limit | Ceiling |
+|---|---|
+| Calls per trip | 300/min |
+| Writes per trip | 60/min |
+| `create_trip` per IP | 200/hour |
+| All calls per IP | 3,000/min |
+
+- Hitting a limit returns `ok: false`, "Too many requests … wait N seconds; nothing was changed".
+  It is never an HTTP error, it clears by itself, and no IP is ever banned.
+- `RATE_LIMITS=off` turns them off.
+- The client IP comes from the proxy headers, which uvicorn trusts.
+
+**Why keep them.** They're cheap insurance against a script filling the 1 GB free database or
+saturating the free instance. A judge using an assistant (1–2 calls a second) can't get near them.
+
+## D28 reset_demo_data(trip_id) (refines D6, 30 Nov 2026)
+**Decision.**
+- It accepts only a well-formed trip id (`trp_` + 22 URL-safe characters) that exists, and
+  refuses anything else ("all", wildcards, an empty id).
+- In one transaction, under the trip lock, with every statement filtered by
+  `trip_id = :trip_id`:
+  1. Release the capacity held by the trip's confirmed bookings.
+  2. Delete its disruptions, previews, ledger entries, receipts, items and bookings.
+  3. Reset `version` to 1, keeping the budget and preferences.
+  4. Start a new chain with receipt #1, action `reset_demo_data`.
+- Quotes aren't tied to trips, so it doesn't touch them.
