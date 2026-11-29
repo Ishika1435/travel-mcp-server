@@ -102,3 +102,22 @@ async def test_plain_errors(mcp_url):
             assert out["ok"] is False and needle in out["error"], (tool, out)
             assert len(out["alternatives"]) == 2
             assert "Traceback" not in out["error"]
+
+
+async def test_stay_and_activity_bookings_read_back(mcp_url):
+    """Regression for the stay/activity reply bug found on the live server on 30 Nov."""
+    async with Client(mcp_url) as client:
+        trip_id = await new_trip(client, budget=80000)
+        stay = await call(client, "search_stays", {"city": "Kochi", "check_in": DATE,
+                                                   "check_out": "2027-03-12", "guests": 2})
+        act = await call(client, "search_activities", {"city": "Kochi", "date": DATE,
+                                                       "participants": 2})
+        for option in (stay["results"][0], act["results"][0]):
+            out = await call(client, "book_item", {"trip_id": trip_id,
+                                                   "quote_id": option["quote_id"]})
+            assert out["ok"] is True, out
+            check = await call(client, "verify_receipt",
+                               {"receipt_id": out["receipt"]["receipt_id"]})
+            assert check["valid"] is True
+        summary = await call(client, "get_trip_summary", {"trip_id": trip_id})
+        assert summary["item_count"] == 2 and summary["receipt_chain"] == "intact"

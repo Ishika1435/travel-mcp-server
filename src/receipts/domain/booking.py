@@ -192,12 +192,14 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
     item = b["item"]
     kind = b["kind"]
     units = b["lines"][0]["units"]
-    what = {
-        "flight": f"{item['title']} from {BY_CODE[item['origin_code']].name} to "
-                  f"{BY_CODE[item['city_code']].name} for {units} passenger(s)",
-        "stay": f"{item['title']} for {len(b['lines'])} night(s), {units} room(s)",
-        "activity": f"{item['title']} for {units} participant(s)",
-    }[kind]
+    # Only build the text for this kind: stays and activities have no origin_code.
+    if kind == "flight":
+        what = (f"{item['title']} from {BY_CODE[item['origin_code']].name} to "
+                f"{BY_CODE[item['city_code']].name} for {units} passenger(s)")
+    elif kind == "stay":
+        what = f"{item['title']} for {len(b['lines'])} night(s), {units} room(s)"
+    else:
+        what = f"{item['title']} for {units} participant(s)"
     starts = ist(datetime.fromisoformat(item["starts_at"]))
     ends = ist(datetime.fromisoformat(item["ends_at"]))
     out: dict[str, Any] = {

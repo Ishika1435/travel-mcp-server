@@ -112,6 +112,29 @@ def test_reply_is_built_from_database_and_ends_with_totals(db, now):
     assert "budget_warning" not in out
 
 
+def activity_quote(db, now):
+    out = search.search_activities(db, city="JAI", date="2027-01-15", participants=2,
+                                   category=None, max_price_rupees=None, sort_by="time",
+                                   limit=1, now=now)
+    return out["results"][0]
+
+
+@pytest.mark.parametrize("make,needle", [
+    (lambda db, now: flight_quote(db, now), "passenger(s)"),
+    (lambda db, now: stay_quote(db, now), "3 night(s), 1 room(s)"),
+    (lambda db, now: activity_quote(db, now), "participant(s)"),
+])
+def test_reply_works_for_every_kind(db, now, make, needle):
+    """Regression: stay and activity replies once failed on a missing origin city."""
+    trip_id = new_trip(db, now)
+    q = make(db, now)
+    rid, dup = booking.book(db, trip_id=trip_id, quote_id=q["quote_id"], now=now)
+    out = booking.reply(db, rid, dup)
+    assert out["ok"] is True, out
+    assert needle in out["booking"]["what"]
+    assert out["booking"]["price"] == q["quoted_price"]
+
+
 def test_booking_price_is_the_quoted_price(db, now):
     trip_id = new_trip(db, now)
     q = flight_quote(db, now)
