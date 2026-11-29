@@ -60,6 +60,18 @@ shows no last-updated date):
   first call after that takes about a minute.
 - Check after each deploy: `python scripts/smoke.py https://receipts-mcp.onrender.com/mcp`.
   First run, 29 Nov: initialize, tools/list and ping each answered in about 75–90 ms.
+- How each deploy seeds the database (D18): a push to `main` makes Render rebuild the Docker
+  image. The container then runs `python -m receipts.startup`, which takes the advisory lock,
+  runs `alembic upgrade head`, and seeds the inventory if the checksum differs. After that,
+  uvicorn starts, and its startup warm-up runs one of each search in a rolled-back
+  transaction. There's no manual step.
+  - To replace all data by hand, run `python -m receipts.reseed --yes` in the Render shell.
+- Latency, 30 Nov (v0.2.1, server time from `server_ms`):
+  - The first search after a deploy took **1,825 ms** before the warm-up was added, and
+    **10 ms** after.
+  - Warm searches take 10–28 ms (flights 10, stays 28, activities 14). The round trip from
+    India is 77–206 ms, and about 750 ms from GitHub's US runners.
+  - Every search in the S2 scenarios checks `server_ms < 2000`.
 - **Revisit on 2 Dec:** move the web service to paid Starter before submission, unless SEED
   confirms that judges test live with us present. Also re-check that the free Postgres
   expiry (about 28 Dec) is still after the last judging date.
