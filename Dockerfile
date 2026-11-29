@@ -8,4 +8,5 @@ COPY src ./src
 RUN pip install --no-cache-dir .
 
 EXPOSE 8000
-CMD ["sh", "-c", "uvicorn receipts.server:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*'"]
+# D18: migrate and seed (skipped when the stored checksum matches), then serve.
+CMD ["sh", "-c", "python -m receipts.startup && exec uvicorn receipts.server:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*'"]
