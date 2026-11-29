@@ -328,3 +328,77 @@ no backups, so the data must always be reproducible from code.
 - **Search tools** are marked read-only. The quote rows they write are an implementation detail.
 - **Timing:** every result reports `server_ms`, so the 2-second budget can be checked from the
   deployed server.
+
+## D20 Receipt hash and chain (refines D5, 30 Nov 2026)
+**Decision.**
+- `payload` is built only from rows re-read from the database inside the write transaction.
+  It holds:
+  - the receipt id, trip_id, `seq`, the action, and `issued_at` (database time)
+  - the booking: id, quote_id, kind, status, total, and its lines (inventory id, unit price, units)
+  - the ledger entries the write created: id, type, amount
+  - the trip totals after the write (budget, charged, refunded, remaining), `over_budget`, and
+    `trip_version`
+- All payload values are integers or strings, so the JSON round-trips through JSONB exactly.
+- `hash = sha256(prev_hash + "\n" + canonical_json(payload))`, where canonical JSON has sorted
+  keys and no whitespace.
+- The chain is per trip:
+  - receipt 1 has `prev_hash = sha256("genesis:" + trip_id)`
+  - each later receipt's `prev_hash` is the previous receipt's `hash`
+  - `create_trip` issues receipt 1
+- A database trigger rejects every `UPDATE` on `receipts`.
+- `ledger_entries.receipt_id` is a DEFERRABLE INITIALLY DEFERRED FK. That lets the entries be
+  written and re-read before the receipt that names them is inserted, in the same transaction.
+
+`verify_receipt` re-reads everything and checks:
+1. The receipt's own hash matches its stored payload and prev_hash.
+2. The whole chain from genesis up to this receipt is unbroken: seq has no gaps and each
+   prev_hash links to the previous receipt.
+3. The live rows still match the receipt: the ledger entries it lists exist with the same
+   amounts, and the booking lines and total match.
+
+It returns `valid: true/false` with a plain-words reason for each check.
+
+**Options considered.**
+- A global chain across all trips. It would catch a whole trip being deleted, but every write
+  would contend on one row and resetting a single trip would break the chain.
+- A keyed hash (HMAC with a server secret). It would stop someone with full database access
+  from recomputing a whole chain consistently. We may add it later.
+
+**Consequence.** To demonstrate tampering, a test plays a database superuser: it switches the
+trigger off and edits a receipt, and `verify_receipt` must report the mismatch.
+
+## D21 Booking concurrency, idempotency, read-back (refines D9, D10, 30 Nov 2026)
+**Decision.**
+- **Order inside one transaction:**
+  1. Lock the trip with `FOR UPDATE`, under `lock_timeout = 2s`.
+  2. If a booking already exists for (trip, quote), return its original receipt with
+     `duplicate: true`. This check comes before the quote-expiry check, so a retry after a
+     timeout always gets the original receipt.
+  3. Check the quote is valid.
+  4. Check this trip doesn't already hold the same inventory under another quote. If it does,
+     return the error "already booked" with the existing booking id.
+  5. Take capacity per line, in inventory-id order so bookings can't deadlock:
+     `UPDATE … SET capacity_left = capacity_left - :units WHERE id = :id AND capacity_left >= :units`.
+     If no row comes back, the item is sold out and everything rolls back, including nights
+     already taken for a stay.
+  6. Insert the booking, its lines, the trip item and the ledger charge, and bump
+     `trips.version`.
+  7. Re-read the rows, build the payload, chain the receipt, commit.
+- **Price:** a quote holds the price, not the seat. The booking is charged the quoted price
+  even if the inventory price has changed since.
+- **Read-back:** after the commit, a separate session re-reads the receipt, booking and ledger
+  and recomputes the hash. The tool reply is built only from those rows.
+- **Errors:**
+  - Lock timeout: "busy, try again".
+  - Sold out: `ok: false`, with a count of other options on that route or city and day that
+    still have room.
+
+**Why.** Assistants retry, and two judges can race for the same scarce seat. Neither case may
+ever double-charge or oversell.
+
+## D22 Over budget warns, it doesn't block (changes the earlier S3 plan, 30 Nov 2026)
+**Decision.** A booking that takes the trip over budget still goes through. The reply includes
+`budget_warning` ("This takes the trip ₹3,200 over its ₹50,000 budget"), and the receipt records
+`over_budget: true`. The earlier plan was to block with an error and offer two cheaper
+alternatives; Ishika decided against blocking. The assistant is expected to tell the user and
+offer to change or cancel the booking.
