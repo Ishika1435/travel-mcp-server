@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
-from datetime import datetime
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Callable
 
+import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 from pydantic import Field
@@ -14,7 +18,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from receipts import __version__
-from receipts.config import IST
+from receipts.config import IST, WINDOW_START
 from receipts.domain import search
 from receipts.domain.cities import city_list
 from receipts.domain.formatting import window_text
@@ -184,6 +188,39 @@ async def health(_: Request) -> JSONResponse:
     return JSONResponse({"status": "ok", "version": __version__})
 
 
+def warm_up() -> bool:
+    """Open the DB pool and compile the search queries before the first real call.
+
+    Without this the first search after a deploy or restart took ~1.8 s on Render
+    (connection setup, dialect initialisation, query compilation); warm calls take ~10 ms.
+    Everything runs in a transaction that is rolled back, so no quotes are kept.
+    """
+    from sqlalchemy.orm import Session
+
+    from receipts.db import get_engine
+
+    started = time.perf_counter()
+    try:
+        engine = get_engine()
+        day = max(_now().date() + timedelta(days=1), WINDOW_START)
+        d1, d2 = day.isoformat(), (day + timedelta(days=1)).isoformat()
+        with engine.connect() as conn, Session(bind=conn) as s:
+            search.search_flights(s, origin="DEL", destination="BOM", date=d1, passengers=1,
+                                  max_price_rupees=None, sort_by="price", limit=1, now=_now())
+            search.search_stays(s, city="GOI", check_in=d1, check_out=d2, guests=1,
+                                max_price_per_night_rupees=None, min_rating=None,
+                                sort_by="price", limit=1, now=_now())
+            search.search_activities(s, city="JAI", date=d1, participants=1, category=None,
+                                     max_price_rupees=None, sort_by="time", limit=1, now=_now())
+            s.rollback()
+        logging.getLogger("receipts").info("warm-up done in %.0f ms",
+                                           (time.perf_counter() - started) * 1000)
+        return True
+    except Exception:  # never block startup on warm-up
+        logging.getLogger("receipts").exception("warm-up failed; continuing")
+        return False
+
+
 # host="0.0.0.0" keeps the SDK from enabling localhost-only Host checks: this is a
 # public, no-auth endpoint (D6, D11).
 app = mcp.streamable_http_app(
@@ -192,3 +229,16 @@ app = mcp.streamable_http_app(
     json_response=True,
     host="0.0.0.0",
 )
+
+_sdk_lifespan = app.router.lifespan_context
+
+
+@asynccontextmanager
+async def _lifespan(a: Any) -> AsyncIterator[Any]:
+    if os.environ.get("DATABASE_URL"):
+        await anyio.to_thread.run_sync(warm_up)
+    async with _sdk_lifespan(a) as state:
+        yield state
+
+
+app.router.lifespan_context = _lifespan

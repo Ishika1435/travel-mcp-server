@@ -19,7 +19,8 @@ def get_engine() -> Engine:
         pool_size=5,
         max_overflow=2,
         pool_pre_ping=True,
-        pool_recycle=300,
+        # Recycling forces a fresh connection; pre_ping already catches dead ones.
+        pool_recycle=3600,
         connect_args={
             "options": f"-c statement_timeout={STATEMENT_TIMEOUT_MS} -c timezone=Asia/Kolkata",
             "connect_timeout": 5,

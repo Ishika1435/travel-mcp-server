@@ -26,3 +26,18 @@ async def test_ping_in_process():
     async with Client(mcp) as client:
         result = await client.call_tool("ping", {})
     assert result.structured_content["ok"] is True
+
+
+def test_warm_up_runs_searches_and_keeps_nothing(seeded):
+    """The startup warm-up exercises all three searches inside a rolled-back transaction."""
+    from sqlalchemy import func, select
+    from sqlalchemy.orm import Session
+
+    from receipts.models import Quote
+    from receipts.server import warm_up
+
+    with Session(seeded) as s:
+        before = s.scalar(select(func.count()).select_from(Quote))
+    assert warm_up() is True
+    with Session(seeded) as s:
+        assert s.scalar(select(func.count()).select_from(Quote)) == before

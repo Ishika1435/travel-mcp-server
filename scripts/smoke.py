@@ -53,6 +53,15 @@ def main(url: str) -> None:
         res, ms = rpc(c, url, "tools/call", {"name": "ping", "arguments": {}}, 3)
         print(f"ping {ms:.0f}ms ->", res["result"].get("structuredContent") or res["result"]["content"])
         assert not res["result"].get("isError"), res
+        names = [t["name"] for t in tools["result"]["tools"]]
+        if "search_flights" in names:
+            args = {"origin": "Delhi", "destination": "Mumbai", "date": "2027-01-20"}
+            res, ms = rpc(c, url, "tools/call", {"name": "search_flights", "arguments": args}, 4)
+            out = res["result"]["structuredContent"]
+            print(f"search_flights {ms:.0f}ms (server {out.get('server_ms')}ms) -> "
+                  f"ok={out['ok']} count={out.get('count')} "
+                  f"first={out['results'][0]['flight'] if out.get('results') else None}")
+            assert out["ok"] and out["count"] > 0, out
     print("SMOKE OK")
 
 
