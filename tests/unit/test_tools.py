@@ -55,3 +55,13 @@ def test_warm_up_runs_searches_and_keeps_nothing(seeded):
     assert warm_up() is True
     with Session(seeded) as s:
         assert s.scalar(select(func.count()).select_from(Quote)) == before
+
+
+async def test_book_item_description_sets_intent_and_receipt_rules():
+    """D23: explicit intent to book, and always pass on the receipt."""
+    async with Client(mcp) as client:
+        d = {t.name: t for t in (await client.list_tools()).tools}["book_item"].description
+    assert "Only call this when the user has clearly asked to book" in d
+    assert "ask before booking" in d
+    assert "receipt_id and its receipt number" in d
+    assert "verify_receipt" in d

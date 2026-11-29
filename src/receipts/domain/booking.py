@@ -179,6 +179,24 @@ def _sold_out(session: Session, quote: Quote, line: QuoteLine, now: datetime) ->
 # --- reply built from a fresh read after commit ------------------------------
 
 
+def receipt_line(receipt_id: str, seq: int) -> str:
+    """The sentence assistants should pass on after every write (D23)."""
+    return (f"Receipt {receipt_id} (receipt #{seq} in this trip's chain), re-read from the "
+            "database after it was saved.")
+
+
+def write_next_step(receipt_id: str, seq: int, over_budget: bool) -> str:
+    parts = [
+        "Tell the user what changed, the trip total and the remaining budget.",
+        f"Always quote the receipt: receipt_id {receipt_id}, receipt #{seq} in the trip's "
+        "chain, re-read from the database.",
+        "Offer to verify it with verify_receipt.",
+    ]
+    if over_budget:
+        parts.append("Point out the budget_warning and offer a cheaper option or a cancellation.")
+    return " ".join(parts)
+
+
 def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
     """Build the book_item reply only from rows re-read in a new session."""
     r = session.get(Receipt, receipt_id)
@@ -229,10 +247,10 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
             "read_back": "Re-read from the database after commit; hash verified.",
         },
     }
+    out["receipt_line"] = receipt_line(r.id, r.seq)
     if tot.warning():
         out["budget_warning"] = tot.warning()
-    out["next_step"] = ("Tell the user what was booked and the remaining budget. "
-                        "verify_receipt(receipt_id) proves the receipt against the database.")
+    out["next_step"] = write_next_step(r.id, r.seq, tot.warning() is not None)
     out["changed"] = ("Nothing (repeat of an earlier booking)." if duplicate
                       else f"Added {kind} booking {b['id']}: {inr(b['total_paise'])} charged.")
     out["trip_total"] = inr(tot.net_paise)

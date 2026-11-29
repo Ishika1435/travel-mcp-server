@@ -336,3 +336,18 @@ def test_verify_unknown_receipt(db):
 def test_payload_rejects_floats():
     with pytest.raises(TypeError):
         rc._check_json_safe({"price": 1.5})
+
+
+def test_reply_tells_assistant_to_quote_receipt_and_offer_verify(db, now):
+    """D23: found in the first live Claude test, which never mentioned the receipt."""
+    trip_id = new_trip(db, now)
+    q = flight_quote(db, now)
+    rid, _ = booking.book(db, trip_id=trip_id, quote_id=q["quote_id"], now=now)
+    out = booking.reply(db, rid, False)
+    assert out["receipt_line"] == (
+        f"Receipt {rid} (receipt #2 in this trip's chain), re-read from the database after "
+        "it was saved.")
+    assert f"receipt_id {rid}" in out["next_step"]
+    assert "receipt #2" in out["next_step"]
+    assert "verify_receipt" in out["next_step"]
+    assert list(out)[-3:] == ["changed", "trip_total", "remaining_budget"]

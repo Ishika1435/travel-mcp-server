@@ -252,15 +252,20 @@ def create_trip(
 
 @mcp.tool(
     description=(
-        "Book one search result into a trip. Arguments: trip_id (from create_trip) and quote_id "
-        "(from search_flights, search_stays or search_activities, valid for 15 minutes). "
-        "Safe to retry: booking the same quote on the same trip again returns the original "
-        "receipt with duplicate: true and charges nothing. Returns the booking, a receipt "
-        "re-read from the database after commit (receipt_id, hash), and ends with changed, "
-        "trip_total and remaining_budget. If the booking takes the trip over budget it still "
-        "goes through and budget_warning explains by how much; tell the user. Fails with "
+        "Book one search result into a trip. Only call this when the user has clearly asked to "
+        "book (for example 'book the cheapest' or 'yes, book it'). If they only asked to search "
+        "or plan, show the options and ask before booking. Arguments: trip_id (from "
+        "create_trip) and quote_id (from search_flights, search_stays or search_activities, "
+        "valid for 15 minutes). Safe to retry: booking the same quote on the same trip again "
+        "returns the original receipt with duplicate: true and charges nothing. Returns the "
+        "booking and a receipt re-read from the database after commit. After booking, always "
+        "tell the user the receipt_id and its receipt number in the trip's chain (receipt_line "
+        "has the sentence), and offer to check it with verify_receipt. The reply ends with "
+        "changed, trip_total and remaining_budget. If the booking takes the trip over budget it "
+        "still goes through and budget_warning explains by how much; tell the user. Fails with "
         "ok: false and a plain reason if the trip or quote is unknown, the quote expired, the "
-        "item sold out, or the trip already has that item."
+        "item sold out, or the trip already has that item. To change or cancel a booking, use "
+        "preview_change instead."
     ),
     annotations=WRITE,
 )
