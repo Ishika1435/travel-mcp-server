@@ -101,11 +101,13 @@ def _when(item: TripItem) -> str:
 
 def summary(session: Session, trip_id: str) -> dict[str, Any]:
     t = get(session, trip_id)
+    latest_receipt = (
+        select(Receipt.id).where(Receipt.booking_id == Booking.id)
+        .order_by(Receipt.seq.desc()).limit(1).correlate(Booking).scalar_subquery()
+    )
     rows = session.execute(
-        select(TripItem, Booking, Receipt.id)
+        select(TripItem, Booking, latest_receipt)
         .join(Booking, Booking.id == TripItem.booking_id, isouter=True)
-        .join(Receipt, (Receipt.booking_id == Booking.id) & (Receipt.action == "book"),
-              isouter=True)
         .where(TripItem.trip_id == t.id)
         .order_by(TripItem.starts_at)
     ).all()
@@ -138,7 +140,8 @@ def summary(session: Session, trip_id: str) -> dict[str, Any]:
         "status": t.status,
         "version": t.version,
         "items": items,
-        "item_count": len(items),
+        "item_count": sum(1 for i in items if i["status"] != "cancelled"),
+        "cancelled_count": sum(1 for i in items if i["status"] == "cancelled"),
         "receipts": n_receipts,
         "receipt_chain": "intact" if not problems else "BROKEN: " + "; ".join(problems),
     }

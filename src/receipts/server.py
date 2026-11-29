@@ -291,6 +291,105 @@ def book_item(
         }
 
 
+def _approve_tool(trip_id: str, preview_id: str | None, action: str) -> dict[str, Any]:
+    from receipts.domain import changes
+
+    receipt_id, duplicate = _in_session(lambda s: changes.approve(
+        s, trip_id=trip_id, preview_id=preview_id, action=action, now=_now()))
+    try:
+        return _in_session(lambda s: changes.reply(s, receipt_id, duplicate))
+    except Exception:
+        logging.getLogger("receipts").exception("read-back failed for %s", receipt_id)
+        return {
+            "ok": False,
+            "error": (f"The {action} was saved with receipt {receipt_id}, but reading it back "
+                      "failed. Do not approve it again."),
+            "alternatives": [f"Call verify_receipt with receipt_id {receipt_id}",
+                             "Call get_trip_summary to see the trip"],
+        }
+
+
+@mcp.tool(
+    description=(
+        "Dry run of a change or cancellation. Writes nothing to the trip. Arguments: trip_id, "
+        "booking_id (from get_trip_summary), action ('change' or 'cancel'), and for a change "
+        "new_quote_id (from a fresh search for the replacement, same kind: flight for flight, "
+        "stay for stay). Returns a preview_id plus exactly what would happen: the refund under "
+        "the sample-data policy (full refund 48+ hours before start, 50% within 48 hours, none "
+        "after start), any new charge, the net amount, the trip total and budget afterwards, "
+        "and any items that depend on this booking. Show all of this to the user and get a "
+        "clear yes before calling change_booking or cancel_booking with the preview_id. The "
+        "preview expires after 15 minutes and stops working if anything else on the trip "
+        "changes first. Invalid input returns ok: false with a plain reason."
+    ),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
+                                openWorldHint=False),
+)
+@safe_tool
+def preview_change(
+    trip_id: TripArg,
+    booking_id: Annotated[str, Field(description="The booking to change or cancel, e.g. 'bk_Ab1...'.")],
+    action: Annotated[str, Field(description="'change' or 'cancel'.")],
+    new_quote_id: Annotated[
+        str | None, Field(description="For a change: the quote_id of the replacement option.")
+    ] = None,
+) -> dict[str, Any]:
+    from receipts.domain import changes
+
+    return _in_session(lambda s: changes.preview(
+        s, trip_id=trip_id, booking_id=booking_id, action=action, new_quote_id=new_quote_id,
+        now=_now()))
+
+
+@mcp.tool(
+    description=(
+        "Apply a previewed change, after the user has seen the preview and said yes. Arguments: "
+        "trip_id and preview_id (from preview_change with action 'change'). Without a "
+        "preview_id it refuses and tells you to run preview_change first. Applies exactly the "
+        "amounts in the preview: refunds the old booking, charges the new one, moves the seats "
+        "or rooms, and returns a receipt re-read from the database. Safe to retry: a preview "
+        "can only be used once, and repeating it returns the original receipt with "
+        "duplicate: true. A preview made before another change to the trip is rejected as out "
+        "of date. Always tell the user the receipt_id, its receipt number and the net amount, "
+        "and offer verify_receipt. Fails with ok: false and a plain reason."
+    ),
+    annotations=WRITE,
+)
+@safe_tool
+def change_booking(
+    trip_id: TripArg,
+    preview_id: Annotated[
+        str | None, Field(description="The preview_id from preview_change, e.g. 'pv_Qr7...'.")
+    ] = None,
+) -> dict[str, Any]:
+    return _approve_tool(trip_id, preview_id, "change")
+
+
+@mcp.tool(
+    description=(
+        "Cancel a booking, after the user has seen the preview and said yes. Arguments: trip_id "
+        "and preview_id (from preview_change with action 'cancel'). Without a preview_id it "
+        "refuses and tells you to run preview_change first. Refunds exactly the amount in the "
+        "preview under the sample-data policy, frees the seats or rooms, and returns a receipt "
+        "re-read from the database. Items that depended on the booking are not cancelled; "
+        "dependents_warning lists them. Safe to retry: repeating the same preview returns the "
+        "original receipt with duplicate: true. Always tell the user the receipt_id, its "
+        "receipt number and the refund, and offer verify_receipt. Fails with ok: false and a "
+        "plain reason."
+    ),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True,
+                                openWorldHint=False),
+)
+@safe_tool
+def cancel_booking(
+    trip_id: TripArg,
+    preview_id: Annotated[
+        str | None, Field(description="The preview_id from preview_change, e.g. 'pv_Qr7...'.")
+    ] = None,
+) -> dict[str, Any]:
+    return _approve_tool(trip_id, preview_id, "cancel")
+
+
 @mcp.tool(
     description=(
         "Show a trip: every booked item with its status, price, booking_id and receipt_id, "

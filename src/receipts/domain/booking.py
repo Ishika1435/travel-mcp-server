@@ -66,8 +66,9 @@ def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tu
         select(Booking).where(Booking.trip_id == trip.id, Booking.quote_id == quote_id)
     )
     if existing is not None:
-        rid = session.scalar(select(Receipt.id).where(
-            Receipt.booking_id == existing.id, Receipt.action == "book"))
+        # The receipt that created it: a book, or the change that brought this quote in.
+        rid = session.scalar(select(Receipt.id).where(Receipt.booking_id == existing.id)
+                             .order_by(Receipt.seq).limit(1))
         return rid, True
 
     if trip.status != "active":
@@ -205,6 +206,42 @@ def write_next_step(receipt_id: str, seq: int, over_budget: bool) -> str:
     return " ".join(parts)
 
 
+def describe(b: dict[str, Any]) -> str:
+    """One line for a booking snapshot. Only the matching kind is formatted: stays and
+    activities have no origin_code."""
+    item, units = b["item"], b["lines"][0]["units"]
+    if b["kind"] == "flight":
+        return (f"{item['title']} from {BY_CODE[item['origin_code']].name} to "
+                f"{BY_CODE[item['city_code']].name} for {units} passenger(s)")
+    if b["kind"] == "stay":
+        return f"{item['title']} for {len(b['lines'])} night(s), {units} room(s)"
+    return f"{item['title']} for {units} participant(s)"
+
+
+def booking_view(b: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "booking_id": b["id"],
+        "kind": b["kind"],
+        "what": describe(b),
+        "starts": ist(datetime.fromisoformat(b["item"]["starts_at"])),
+        "ends": ist(datetime.fromisoformat(b["item"]["ends_at"])),
+        "status": b["status"],
+        "price": inr(b["total_paise"]),
+        "source": "sample data",
+    }
+
+
+def receipt_view(r: Receipt) -> dict[str, Any]:
+    return {
+        "receipt_id": r.id,
+        "seq": r.seq,
+        "issued_at": ist(datetime.fromisoformat(r.payload["issued_at"])),
+        "hash": r.hash,
+        "prev_hash": r.prev_hash,
+        "read_back": "Re-read from the database after commit; hash verified.",
+    }
+
+
 def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
     """Build the book_item reply only from rows re-read in a new session."""
     r = session.get(Receipt, receipt_id)
@@ -215,45 +252,17 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
                                  "Call get_trip_summary to check the booking"]}
     b = rc.booking_snapshot(session, r.booking_id)
     tot = totals(session, r.trip_id)
-    item = b["item"]
     kind = b["kind"]
-    units = b["lines"][0]["units"]
-    # Only build the text for this kind: stays and activities have no origin_code.
-    if kind == "flight":
-        what = (f"{item['title']} from {BY_CODE[item['origin_code']].name} to "
-                f"{BY_CODE[item['city_code']].name} for {units} passenger(s)")
-    elif kind == "stay":
-        what = f"{item['title']} for {len(b['lines'])} night(s), {units} room(s)"
-    else:
-        what = f"{item['title']} for {units} participant(s)"
-    starts = ist(datetime.fromisoformat(item["starts_at"]))
-    ends = ist(datetime.fromisoformat(item["ends_at"]))
     out: dict[str, Any] = {
         "ok": True,
         "duplicate": duplicate,
         "message": (
             f"This quote was already booked on this trip, so here is the original receipt. "
             f"Nothing new was charged."
-            if duplicate else f"Booked {what}, {inr(b['total_paise'])}."
+            if duplicate else f"Booked {describe(b)}, {inr(b['total_paise'])}."
         ),
-        "booking": {
-            "booking_id": b["id"],
-            "kind": kind,
-            "what": what,
-            "starts": starts,
-            "ends": ends,
-            "status": b["status"],
-            "price": inr(b["total_paise"]),
-            "source": "sample data",
-        },
-        "receipt": {
-            "receipt_id": r.id,
-            "seq": r.seq,
-            "issued_at": ist(datetime.fromisoformat(r.payload["issued_at"])),
-            "hash": r.hash,
-            "prev_hash": r.prev_hash,
-            "read_back": "Re-read from the database after commit; hash verified.",
-        },
+        "booking": booking_view(b),
+        "receipt": receipt_view(r),
     }
     out["receipt_line"] = receipt_line(r.id, r.seq)
     if tot.warning():
