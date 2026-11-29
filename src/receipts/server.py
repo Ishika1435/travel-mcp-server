@@ -205,8 +205,8 @@ def _in_session(fn: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
         "optional home_city, optional label (a short name such as 'Goa New Year') and optional "
         "preferences (free text such as 'vegetarian, no early flights'). Returns the trip_id, "
         "which is the only key to this trip: keep it and pass it to every later call. Also "
-        "returns receipt #1 of the trip's receipt chain. Invalid input returns ok: false with a "
-        "plain reason."
+        "returns receipt #1 of the trip's receipt chain. Next: search, then book_item(trip_id, "
+        "quote_id). Invalid input returns ok: false with a plain reason."
     ),
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
                                 openWorldHint=False),
