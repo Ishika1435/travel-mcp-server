@@ -17,7 +17,7 @@ from pydantic import Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from receipts import __version__
+from receipts import __version__, ratelimit
 from receipts.config import IST, WINDOW_START
 from receipts.domain import search
 from receipts.domain.cities import city_list
@@ -114,6 +114,7 @@ def search_flights(
     sort_by: Annotated[str, Field(description="'price' (cheapest first) or 'departure' (earliest first).")] = "price",
     limit: LimitArg = 8,
 ) -> dict[str, Any]:
+    ratelimit.check()
     return _timed(lambda s: search.search_flights(
         s, origin=origin, destination=destination, date=date, passengers=passengers,
         max_price_rupees=max_price_rupees, sort_by=sort_by, limit=limit, now=_now(),
@@ -147,6 +148,7 @@ def search_stays(
     sort_by: Annotated[str, Field(description="'price' (cheapest first) or 'rating' (best first).")] = "price",
     limit: LimitArg = 8,
 ) -> dict[str, Any]:
+    ratelimit.check()
     return _timed(lambda s: search.search_stays(
         s, city=city, check_in=check_in, check_out=check_out, guests=guests,
         max_price_per_night_rupees=max_price_per_night_rupees, min_rating=min_rating,
@@ -180,6 +182,7 @@ def search_activities(
     sort_by: Annotated[str, Field(description="'time' (earliest first), 'price' or 'rating'.")] = "time",
     limit: LimitArg = 8,
 ) -> dict[str, Any]:
+    ratelimit.check()
     return _timed(lambda s: search.search_activities(
         s, city=city, date=date, participants=participants, category=category,
         max_price_rupees=max_price_rupees, sort_by=sort_by, limit=limit, now=_now(),
@@ -223,6 +226,7 @@ def create_trip(
 ) -> dict[str, Any]:
     from receipts.domain import trips
 
+    ratelimit.check(create=True)
     receipt_id = _in_session(lambda s: {"rid": trips.create(
         s, budget_rupees=budget_rupees, travellers=travellers, home_city=home_city,
         label=label, preferences=preferences, now=_now())})["rid"]
@@ -276,6 +280,7 @@ def book_item(
 ) -> dict[str, Any]:
     from receipts.domain import booking
 
+    ratelimit.check(trip_id=trip_id, write=True)
     receipt_id, duplicate = _in_session(lambda s: booking.book(
         s, trip_id=trip_id, quote_id=quote_id, now=_now()))
     try:
@@ -294,6 +299,7 @@ def book_item(
 def _approve_tool(trip_id: str, preview_id: str | None, action: str) -> dict[str, Any]:
     from receipts.domain import changes
 
+    ratelimit.check(trip_id=trip_id, write=True)
     receipt_id, duplicate = _in_session(lambda s: changes.approve(
         s, trip_id=trip_id, preview_id=preview_id, action=action, now=_now()))
     try:
@@ -336,6 +342,7 @@ def preview_change(
 ) -> dict[str, Any]:
     from receipts.domain import changes
 
+    ratelimit.check(trip_id=trip_id)
     return _in_session(lambda s: changes.preview(
         s, trip_id=trip_id, booking_id=booking_id, action=action, new_quote_id=new_quote_id,
         now=_now()))
@@ -406,6 +413,7 @@ def cancel_booking(
 def reset_demo_data(trip_id: TripArg) -> dict[str, Any]:
     from receipts.domain import reset
 
+    ratelimit.check(trip_id=trip_id if isinstance(trip_id, str) else None, write=True)
     receipt_id, counts = _in_session(lambda s: reset.reset(s, trip_id, _now()))
     return _in_session(lambda s: reset.reply(s, receipt_id, counts))
 
@@ -423,6 +431,7 @@ def reset_demo_data(trip_id: TripArg) -> dict[str, Any]:
 def get_trip_summary(trip_id: TripArg) -> dict[str, Any]:
     from receipts.domain import trips
 
+    ratelimit.check(trip_id=trip_id)
     return _in_session(lambda s: trips.summary(s, trip_id))
 
 
@@ -440,6 +449,7 @@ def get_trip_summary(trip_id: TripArg) -> dict[str, Any]:
 def get_ledger(trip_id: TripArg) -> dict[str, Any]:
     from receipts.domain import trips
 
+    ratelimit.check(trip_id=trip_id)
     return _in_session(lambda s: trips.ledger(s, trip_id))
 
 
@@ -468,6 +478,7 @@ def verify_receipt(
 ) -> dict[str, Any]:
     from receipts.domain import receipts as rc
 
+    ratelimit.check()
     return _in_session(lambda s: rc.verify(s, receipt_id))
 
 
@@ -531,3 +542,7 @@ async def _lifespan(a: Any) -> AsyncIterator[Any]:
 
 
 app.router.lifespan_context = _lifespan
+
+# Outermost: remember each caller's address for the rate limits (D27).
+starlette_app = app
+app = ratelimit.ClientIPMiddleware(starlette_app)
