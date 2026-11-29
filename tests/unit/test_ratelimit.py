@@ -45,7 +45,7 @@ def test_create_trip_per_address(monkeypatch):
     lim = ratelimit.Limiter(Clock())
     token = ratelimit.client_ip.set("203.0.113.7")
     try:
-        for _ in range(200):
+        for _ in range(1000):
             ratelimit.check(create=True, limiter=lim)
         with pytest.raises(DomainError, match="new trips from one address"):
             ratelimit.check(create=True, limiter=lim)
@@ -64,11 +64,12 @@ def test_switch_off(monkeypatch):
 
 def test_limits_are_far_above_human_pace():
     """A chat makes about 1-2 calls a second; every per-minute limit allows 60+, and a judge
-    would never create 200 trips in an hour."""
+    would never create 1,000 trips in an hour."""
     for name, (allowed, per, _) in ratelimit.LIMITS.items():
         if per == 60:
             assert allowed >= 60, name
-    assert ratelimit.LIMITS["create_ip"][:2] == (200, 3600)
+    # Connectors share provider addresses, so this one bucket covers many judges.
+    assert ratelimit.LIMITS["create_ip"][:2] == (1000, 3600)
 
 
 async def test_middleware_sets_client_ip():

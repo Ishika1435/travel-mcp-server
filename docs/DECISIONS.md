@@ -484,13 +484,15 @@ hotel booked before its flight.
 |---|---|
 | Calls per trip | 300/min |
 | Writes per trip | 60/min |
-| `create_trip` per IP | 200/hour |
+| `create_trip` per IP | 1,000/hour (raised from 200 on 30 Nov) |
 | All calls per IP | 3,000/min |
 
 - Hitting a limit returns `ok: false`, "Too many requests … wait N seconds; nothing was changed".
   It is never an HTTP error, it clears by itself, and no IP is ever banned.
 - `RATE_LIMITS=off` turns them off.
 - The client IP comes from the proxy headers, which uvicorn trusts.
+
+**Shared addresses.** Claude and ChatGPT connectors call from their providers' shared addresses, so every judge using the same assistant falls into one per-IP bucket. That's why the `create_trip` ceiling is 1,000 an hour rather than 200, and why the per-trip buckets are the main limit.
 
 **Why keep them.** They're cheap insurance against a script filling the 1 GB free database or
 saturating the free instance. A judge using an assistant (1–2 calls a second) can't get near them.

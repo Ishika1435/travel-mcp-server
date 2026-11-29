@@ -23,7 +23,7 @@ client_ip: contextvars.ContextVar[str] = contextvars.ContextVar("client_ip", def
 LIMITS: dict[str, tuple[int, int, str]] = {
     "trip": (300, 60, "calls for this trip"),
     "trip_write": (60, 60, "changes to this trip"),
-    "create_ip": (200, 3600, "new trips from one address"),
+    "create_ip": (1000, 3600, "new trips from one address"),
     "ip": (3000, 60, "calls from one address"),
 }
 
