@@ -1,11 +1,14 @@
 [project]
 name = "receipts"
-version = "0.1.0"
+version = "0.2.0"
 description = "Receipts, Not Promises: a travel MCP server where every action returns a receipt read back from the database."
 requires-python = ">=3.12"
 dependencies = [
     "mcp==2.3.0",
     "uvicorn>=0.30",
+    "sqlalchemy>=2.0.36,<2.1",
+    "alembic>=1.14,<2",
+    "psycopg[binary]>=3.2,<4",
 ]
 
 [project.optional-dependencies]
@@ -21,3 +24,4 @@ packages = ["src/receipts"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+markers = ["db: needs DATABASE_URL pointing at a disposable Postgres database"]
