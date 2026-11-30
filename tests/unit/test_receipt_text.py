@@ -128,6 +128,7 @@ def test_reset_receipt_records_previous_chain(db, now):
 def test_previous_chain_is_covered_by_the_hash(db, now):
     trip_id, _ = new_trip(db, now)
     rid, _ = reset.reset(db, trip_id, now)
+    db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))  # run pending deferred FK checks first
     db.execute(text("ALTER TABLE receipts DISABLE TRIGGER receipts_no_update"))
     db.execute(text("UPDATE receipts SET payload = jsonb_set(payload, "
                     "'{previous_chain,length}', '99') WHERE id = :id"), {"id": rid})
