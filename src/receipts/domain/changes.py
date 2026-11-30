@@ -15,7 +15,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from receipts.domain import capacity, itinerary, trips
+from receipts.domain import capacity, disruptions, itinerary, trips
 from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain.booking import (
@@ -43,7 +43,7 @@ def _booking_of_trip(session: Session, trip_id: str, booking_id: str) -> Booking
             ["Call get_trip_summary to list this trip's bookings and their booking_id",
              "Check the booking_id was copied exactly"],
         )
-    if b.status != "confirmed":
+    if b.status not in ("confirmed", "disrupted"):  # a disrupted booking is repaired here (D31)
         raise DomainError(
             f"Booking {b.id} is already {b.status}, so it can't be changed or cancelled.",
             ["Call get_trip_summary to see the trip's current bookings",
@@ -74,7 +74,7 @@ def preview(session: Session, *, trip_id: str, booking_id: str, action: str,
     b = _booking_of_trip(session, trip.id, booking_id)
     item = _item_of(session, b.id)
     old = rc.booking_snapshot(session, b.id)
-    refund = refund_for(int(b.total_paise), item.starts_at, now)
+    refund, basis = disruptions.refund_basis(session, trip.id, b, item, now)  # D33
     expires = now + PREVIEW_TTL
     new_info: dict[str, Any] | None = None
     charge = 0
@@ -101,9 +101,17 @@ def preview(session: Session, *, trip_id: str, booking_id: str, action: str,
                                "Leave the booking as it is"])
         new_lines = session.scalars(select(QuoteLine).where(QuoteLine.quote_id == q.id)
                                     .order_by(QuoteLine.inventory_id)).all()
+        cancelled_rows = disruptions.is_cancelled_inventory(session, trip.id, b.id)
+        if cancelled_rows & {l.inventory_id for l in new_lines}:
+            raise DomainError(
+                f"That is the same {b.kind} the provider cancelled for booking {b.id}, so it "
+                "can't be the repair.",
+                ["Call find_repairs(trip_id) for real replacement options",
+                 "Use action='cancel' for a refund instead"])
         clash = session.scalar(
             select(Booking.id).join(BookingLine, BookingLine.booking_id == Booking.id)
-            .where(Booking.trip_id == trip.id, Booking.status == "confirmed", Booking.id != b.id,
+            .where(Booking.trip_id == trip.id, Booking.status.in_(("confirmed", "disrupted")),
+                   Booking.id != b.id,
                    BookingLine.inventory_id.in_([l.inventory_id for l in new_lines])).limit(1))
         if clash:
             raise DomainError(f"The trip already holds that option in booking {clash}.",
@@ -134,6 +142,7 @@ def preview(session: Session, *, trip_id: str, booking_id: str, action: str,
         "refund_paise": refund.paise,
         "refund_percent": refund.percent,
         "refund_reason": refund.reason,
+        "refund_basis": basis,
         "charge_paise": charge,
         "net_paise": net,
         "dependents": deps,
@@ -158,6 +167,7 @@ def preview(session: Session, *, trip_id: str, booking_id: str, action: str,
             | {"price": inr(charge)}} if new_info else {}),
         "refund": inr(refund.paise),
         "refund_reason": refund.reason,
+        "refund_basis": basis["text"],
         "new_charge": inr(charge),
         "net": _net_text(net),
         "policy": POLICY_TEXT,
@@ -266,6 +276,8 @@ def _approve(session: Session, *, trip_id: str, preview_id: str, action: str,
         item.city_code = inv[0].city_code
         item.starts_at = min(i.starts_at for i in inv)
         item.ends_at = max(i.ends_at for i in inv)
+        if item.status == "disrupted" or (pay.get("refund_basis") or {}).get("disruption_id"):
+            item.status = "repaired"
         old.status = "replaced"
         session.add(LedgerEntry(trip_id=trip.id, receipt_id=receipt_id, booking_id=new_id,
                                 entry_type="charge", amount_paise=pay["charge_paise"]))
@@ -284,6 +296,7 @@ def _approve(session: Session, *, trip_id: str, preview_id: str, action: str,
     trip.updated_at = func.now()
     session.flush()
     itinerary.relink(session, trip.id)
+    closed = disruptions.close_resolved(session, trip.id, item.id, receipt_id)  # D34
 
     body: dict[str, Any] = {
         "booking": rc.booking_snapshot(session, result_booking),
@@ -294,6 +307,10 @@ def _approve(session: Session, *, trip_id: str, preview_id: str, action: str,
         "totals": totals(session, trip.id).as_payload(),
         "trip_version": int(session.scalar(select(Trip.version).where(Trip.id == trip.id))),
     }
+    if pay.get("refund_basis"):
+        body["refund_basis"] = pay["refund_basis"]
+    if closed:
+        body["disruptions_closed"] = closed
     if action == "change":
         body["replaced_booking"] = {"id": old.id, "status": "replaced",
                                     "total_paise": int(old.total_paise)}
@@ -343,7 +360,17 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
         "receipt": receipt_view(r),
         "receipt_line": receipt_line(r.id, r.seq),
         "receipt_text": _receipt_text(session, r.id),
+        "page": receipt_view(r)["page"],
     }
+    if (pay.get("refund_basis") or {}).get("disruption_id"):
+        out["refund_basis"] = pay["refund_basis"]["text"]
+    if r.payload.get("disruptions_closed"):
+        out["disruptions_closed"] = (
+            f"This repair closed {', '.join(r.payload['disruptions_closed'])}: nothing it "
+            "affected is at risk any more.")
+    elif (pay.get("refund_basis") or {}).get("disruption_id"):
+        out["disruptions_open"] = ("The disruption is still open. Call find_repairs(trip_id) "
+                                   "for what is left to repair.")
     if pay.get("dependents") and r.action == "cancel":
         out["dependents_warning"] = (
             "These items depended on the cancelled booking and are still booked: "

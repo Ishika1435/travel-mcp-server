@@ -100,7 +100,10 @@ def _when(item: TripItem) -> str:
 
 
 def summary(session: Session, trip_id: str) -> dict[str, Any]:
+    from receipts.domain import disruptions
+
     t = get(session, trip_id)
+    delays = disruptions.delay_notes(session, t.id)
     latest_receipt = (
         select(Receipt.id).where(Receipt.booking_id == Booking.id)
         .order_by(Receipt.seq.desc()).limit(1).correlate(Booking).scalar_subquery()
@@ -113,7 +116,7 @@ def summary(session: Session, trip_id: str) -> dict[str, Any]:
     ).all()
     items = []
     for item, booking, receipt_id in rows:
-        items.append({
+        entry = {
             "item_id": item.id,
             "kind": item.kind,
             "what": item.label,
@@ -124,7 +127,10 @@ def summary(session: Session, trip_id: str) -> dict[str, Any]:
             "amount": inr(booking.total_paise) if booking else None,
             "receipt_id": receipt_id,
             "depends_on": item.depends_on,
-        })
+        }
+        if item.id in delays and item.status != "cancelled":
+            entry["delay"] = delays[item.id]
+        items.append(entry)
     tot = totals(session, t.id)
     n_receipts = session.scalar(select(func.count()).where(Receipt.trip_id == t.id))
     problems = rc.chain_problems(session, t.id)
@@ -144,7 +150,10 @@ def summary(session: Session, trip_id: str) -> dict[str, Any]:
         "cancelled_count": sum(1 for i in items if i["status"] == "cancelled"),
         "receipts": n_receipts,
         "receipt_chain": "intact" if not problems else "BROKEN: " + "; ".join(problems),
+        "open_disruptions": disruptions.open_disruptions(session, t.id),
     }
+    if out["open_disruptions"]:
+        out["repair_hint"] = "Call find_repairs(trip_id) for the repair options, in order."
     if tot.warning():
         out["budget_warning"] = tot.warning()
     out.update(tot.display())

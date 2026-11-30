@@ -46,7 +46,7 @@ def reset(session: Session, trip_id: str, now: datetime) -> tuple[str, dict[str,
         held = session.execute(
             select(BookingLine.inventory_id, func.sum(BookingLine.units))
             .join(Booking, Booking.id == BookingLine.booking_id)
-            .where(Booking.trip_id == tid, Booking.status == "confirmed")
+            .where(Booking.trip_id == tid, Booking.status.in_(("confirmed", "disrupted")))
             .group_by(BookingLine.inventory_id)
         ).all()
         capacity.apply(session, capacity.net(release=[(i, int(u)) for i, u in held]))

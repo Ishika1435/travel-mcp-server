@@ -86,7 +86,7 @@ def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tu
         select(Booking.id, Inventory.title, Inventory.starts_at)
         .join(BookingLine, BookingLine.booking_id == Booking.id)
         .join(Inventory, Inventory.id == BookingLine.inventory_id)
-        .where(Booking.trip_id == trip.id, Booking.status == "confirmed",
+        .where(Booking.trip_id == trip.id, Booking.status.in_(("confirmed", "disrupted")),
                BookingLine.inventory_id.in_(inv_ids))
         .limit(1)
     ).first()
@@ -202,7 +202,9 @@ def _receipt_text(session: Session, receipt_id: str) -> str:
 
 def write_next_step(receipt_id: str, seq: int, over_budget: bool) -> str:
     parts = [
-        "Show receipt_text to the user as the receipt.",
+        "Show receipt_text to the user as the receipt, in full, including the last lines "
+        "(hash, previous hash, re-read time and the verify_receipt line), and give the page "
+        "link.",
         "Tell the user what changed, the trip total and the remaining budget.",
         f"Always quote the receipt: receipt_id {receipt_id}, receipt #{seq} in the trip's "
         "chain, re-read from the database.",
@@ -274,6 +276,7 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
     }
     out["receipt_line"] = receipt_line(r.id, r.seq)
     out["receipt_text"] = _receipt_text(session, r.id)
+    out["page"] = receipt_page_url(r.id)
     if tot.warning():
         out["budget_warning"] = tot.warning()
     out["next_step"] = write_next_step(r.id, r.seq, tot.warning() is not None)

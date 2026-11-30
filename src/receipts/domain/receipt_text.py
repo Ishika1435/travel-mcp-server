@@ -25,6 +25,7 @@ ACTION_TITLE = {
     "change": "Change",
     "cancel": "Cancellation",
     "reset_demo_data": "Demo reset",
+    "disruption": "Disruption (simulated by break_my_trip, demo only)",
 }
 
 
@@ -42,6 +43,32 @@ def _booking_lines(session: Session, booking_id: str, verb: str) -> list[str]:
         f"  When: {_when(b)}",
         f"  Booking id: {b['id']} (status now: {b['status']})",
     ]
+
+
+def _disruption_lines(session: Session, r: Receipt, p: dict[str, Any]) -> list[str]:
+    from receipts.domain.disruptions import KIND_TEXT, _hours
+
+    d = p["disruption"]
+    out = [f"Disruption: {d['id']}, {KIND_TEXT[d['kind']]} (simulated)"]
+    out += _booking_lines(session, r.booking_id, "Affected")
+    if d.get("delay_minutes"):
+        new, old = d["new"], d["scheduled"]
+        out.append(f"  Delayed by {_hours(d['delay_minutes'])}: now "
+                   f"{ist(datetime.fromisoformat(new['starts_at']))} to "
+                   f"{ist(datetime.fromisoformat(new['ends_at']))} (scheduled "
+                   f"{ist(datetime.fromisoformat(old['starts_at']))} to "
+                   f"{ist(datetime.fromisoformat(old['ends_at']))})")
+    if p.get("at_risk"):
+        out.append("At risk:")
+        out += [f"  {x['what']}: {x['reason']}" for x in p["at_risk"]]
+    else:
+        out.append("At risk: nothing else on the trip.")
+    out += [
+        "No money moved. Repair options: find_repairs(trip_id).",
+        "Demo-only: break_my_trip simulates the disruption; refunds that follow are sample-data "
+        "refunds for the demo.",
+    ]
+    return out
 
 
 def receipt_text(session: Session, receipt_id: str) -> str:
@@ -89,6 +116,13 @@ def receipt_text(session: Session, receipt_id: str) -> str:
         if preview is not None:
             out.append(f"Refund rule applied: {preview.payload.get('refund_reason')}")
             policy = preview.payload.get("policy")
+        if p.get("refund_basis"):
+            out.append(f"Refund basis: {p['refund_basis']['text']}")
+        if p.get("disruptions_closed"):
+            out.append("Disruption(s) closed by this repair: "
+                       + ", ".join(p["disruptions_closed"]) + " (nothing left at risk)")
+    elif r.action == "disruption":
+        out += _disruption_lines(session, r, p)
     elif r.action == "reset_demo_data":
         reset = p.get("reset", {})
         prev = p.get("previous_chain", {})

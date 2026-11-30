@@ -36,7 +36,10 @@ Every search result has a quote_id that holds its price for 15 minutes. Every bo
 a receipt re-read from the database, chained by hash to the trip's earlier receipts.
 Every result has ok: true or ok: false. When ok is false, tell the user the error in plain
 words and offer the alternatives it lists. After each booking, tell the user what changed,
-the trip total and the remaining budget. reset_demo_data resets exactly one trip by trip_id;
+the trip total and the remaining budget. To test repairs, break_my_trip (demo only) simulates
+a provider disruption on one booking; find_repairs then lists real options in repair order,
+applied through preview_change and change_booking or cancel_booking.
+reset_demo_data resets exactly one trip by trip_id;
 there is no way to reset all trips, so never offer a system-wide reset. No login is needed."""
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -322,12 +325,14 @@ def _approve_tool(trip_id: str, preview_id: str | None, action: str) -> dict[str
 
 @mcp.tool(
     description=(
-        "Dry run of a change or cancellation. Writes nothing to the trip. Arguments: trip_id, "
+        "Dry run of a change or cancellation, also used to repair a disrupted booking from "
+        "find_repairs. Writes nothing to the trip. Arguments: trip_id, "
         "booking_id (from get_trip_summary), action ('change' or 'cancel'), and for a change "
         "new_quote_id (from a fresh search for the replacement, same kind: flight for flight, "
         "stay for stay). Returns a preview_id plus exactly what would happen: the refund under "
         "the sample-data policy (full refund 48+ hours before start, 50% within 48 hours, none "
-        "after start), any new charge, the net amount, the trip total and budget afterwards, "
+        "after start; a provider disruption or a delay of 3 hours or more refunds in full, "
+        "and refund_basis says which rule applied), any new charge, the net amount, the trip total and budget afterwards, "
         "and any items that depend on this booking. Show all of this to the user and get a "
         "clear yes before calling change_booking or cancel_booking with the preview_id. The "
         "preview expires after 15 minutes and stops working if anything else on the trip "
@@ -431,10 +436,85 @@ def reset_demo_data(trip_id: TripArg) -> dict[str, Any]:
 
 @mcp.tool(
     description=(
+        "DEMO TOOL: simulates a provider disruption on one booking of this trip only. Real "
+        "inventory and other trips are not affected. Use it only when the user asks to test or "
+        "break their trip. It is demo-only: the disruption is simulated, and any refunds that "
+        "follow from it are sample-data refunds for the demo, not real money. Arguments: trip_id, "
+        "booking_id (from get_trip_summary) and kind: 'flight_cancelled', 'flight_delayed' (with "
+        "delay_hours, 1 to 24), 'stay_unavailable' or 'activity_closed'; the kind must match the "
+        "booking. No money moves. The booking is marked disrupted (a delay only shifts its times "
+        "on this trip), the items that depend on it are checked, and the disruption is recorded "
+        "as a receipt in the trip's chain. Show receipt_text to the user as the receipt, in "
+        "full, including the last lines (hash, previous hash, re-read time and the "
+        "verify_receipt line), and give the page link. Then call find_repairs. Breaking the same "
+        "booking the same way again returns the original receipt with duplicate: true. Fails "
+        "with ok: false and a plain reason."
+    ),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True,
+                                openWorldHint=False),
+)
+@safe_tool
+def break_my_trip(
+    trip_id: TripArg,
+    booking_id: Annotated[str, Field(description="The booking to disrupt, e.g. 'bk_Ab1...'.")],
+    kind: Annotated[str, Field(description="'flight_cancelled', 'flight_delayed', "
+                                           "'stay_unavailable' or 'activity_closed'.")],
+    delay_hours: Annotated[
+        int | None, Field(description="Only for flight_delayed: hours of delay, 1 to 24.")
+    ] = None,
+) -> dict[str, Any]:
+    from receipts.domain import disruptions
+
+    ratelimit.check(trip_id=trip_id, write=True)
+    receipt_id, duplicate = _in_session(lambda s: disruptions.break_trip(
+        s, trip_id=trip_id, booking_id=booking_id, kind=kind, delay_hours=delay_hours,
+        now=_now()))
+    try:
+        return _in_session(lambda s: disruptions.break_reply(s, receipt_id, duplicate))
+    except Exception:
+        logging.getLogger("receipts").exception("read-back failed for %s", receipt_id)
+        return {
+            "ok": False,
+            "error": (f"The disruption was saved with receipt {receipt_id}, but reading it back "
+                      "failed. Do not break it again."),
+            "alternatives": [f"Call verify_receipt with receipt_id {receipt_id}",
+                             "Call find_repairs(trip_id) to see the repair options"],
+        }
+
+
+@mcp.tool(
+    description=(
+        "List what a disruption broke and how to repair it. Argument: trip_id. Returns the open "
+        "disruptions and repairs: the steps in repair order (the disrupted item first, then "
+        "stays, then activities), each with why it is at risk, the refund that applies, up to 3 "
+        "real options from sample-data inventory (quote_id, price, refund_back, net_cost, "
+        "trip_total_after, remaining_budget_after, fits_budget), a cancel-only option and the "
+        "exact preview_change call. The options are real and quoted for 15 minutes. Repair in "
+        "the order given: preview_change, show the preview, then change_booking or "
+        "cancel_booking after a clear yes. Call find_repairs again after each repair. If "
+        "repairable is false, tell the user why (reasons) and what they could change "
+        "(what_could_change). Never suggest an option that isn't listed. find_repairs writes "
+        "only quotes: it never closes or accepts a disruption; only an approved repair does. A "
+        "delay with nothing at risk shows as 'no action needed'."
+    ),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False,
+                                openWorldHint=False),
+)
+@safe_tool
+def find_repairs(trip_id: TripArg) -> dict[str, Any]:
+    from receipts.domain import disruptions
+
+    ratelimit.check(trip_id=trip_id)
+    return _timed(lambda s: disruptions.find_repairs(s, trip_id, _now()))
+
+
+@mcp.tool(
+    description=(
         "Show a trip: every booked item with its status, price, booking_id and receipt_id, "
         "plus budget, spent, refunded, trip_total and remaining_budget (worked out from the "
         "ledger), and whether the receipt chain is intact. Argument: trip_id. Use it whenever "
-        "the user asks what is booked or how much is left."
+        "the user asks what is booked or how much is left. Also lists open_disruptions from "
+        "break_my_trip; for those, call find_repairs."
     ),
     annotations=READ_ONLY,
 )
