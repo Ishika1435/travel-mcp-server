@@ -18,12 +18,12 @@ async def flight_and_stay(client: Client) -> tuple[str, str, str]:
     trip = await call(client, "create_trip", {"budget_rupees": 200000, "travellers": 2,
                                               "label": "S5 scenario (throwaway)"})
     trip_id = trip["trip_id"]
-    flights = await call(client, "search_flights", {"origin": "Bengaluru", "destination": "Kochi",
+    flights = await call(client, "search_flights", {"origin": "Delhi", "destination": "Mumbai",
                                                     "date": DATE, "passengers": 2,
                                                     "sort_by": "departure"})
     early = next(f for f in flights["results"] if int(f["arrives"][13:15]) < 19)
     f = await call(client, "book_item", {"trip_id": trip_id, "quote_id": early["quote_id"]})
-    stays = await call(client, "search_stays", {"city": "Kochi", "check_in": DATE,
+    stays = await call(client, "search_stays", {"city": "Mumbai", "check_in": DATE,
                                                 "check_out": "2027-03-18", "guests": 2})
     s = await call(client, "book_item", {"trip_id": trip_id,
                                          "quote_id": stays["results"][0]["quote_id"]})
