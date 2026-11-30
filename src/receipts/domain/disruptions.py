@@ -566,7 +566,8 @@ def _step(session: Session, *, trip: Trip, a: Assessment, view: View, role: str,
           tot: Totals, now: datetime) -> dict[str, Any]:
     item = view.item
     b = session.get(Booking, item.booking_id)
-    refund, basis = _basis(assessments, b, item, now)
+    refund_rule, basis = _basis(assessments, b, item, now)
+    refund = refund_rule.paise
     units = _units(session, b.id)
     inv = _booking_inventory(session, b.id)
     p = SyntheticProvider(session)
