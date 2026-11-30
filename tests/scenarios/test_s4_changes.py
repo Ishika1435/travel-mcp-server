@@ -130,3 +130,25 @@ async def test_reset_one_trip_only(mcp_url):
         kept = await call(client, "get_trip_summary", {"trip_id": keep})
         assert kept["item_count"] == 1 and kept["receipt_chain"] == "intact"
         await call(client, "reset_demo_data", {"trip_id": keep})
+
+
+async def test_readable_receipt_page_and_reset_record(mcp_url):
+    """D30 and the D28 addendum on the live server."""
+    import httpx
+
+    async with Client(mcp_url) as client:
+        trip_id = await new_trip(client)
+        booked = await book(client, trip_id, (await flight_options(client))[0]["quote_id"])
+        rid = booked["receipt"]["receipt_id"]
+        assert f"Receipt #2 in this trip's chain: {rid}" in booked["receipt_text"]
+
+        got = await call(client, "get_receipt", {"receipt_id": rid})
+        assert got["ok"] and got["valid"] is True
+        assert got["receipt_text"].startswith("RECEIPT - Receipts, Not Promises")
+        page = httpx.get(got["page"], timeout=30)
+        assert page.status_code == 200 and f"Receipt #2 in this trip's chain: {rid}" in page.text
+
+        out = await call(client, "reset_demo_data", {"trip_id": trip_id})
+        assert out["previous_chain"]["receipts"] == 2
+        assert out["previous_chain"]["last_hash"] == booked["receipt"]["hash"]
+        assert "Demo reset" in out["receipt_text"]
