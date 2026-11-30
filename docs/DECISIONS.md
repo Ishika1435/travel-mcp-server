@@ -566,3 +566,128 @@ as receipt #1 of the new chain.
 **Why.** In live tests, assistants summarised bookings but never showed a receipt the user could
 keep. A fixed, readable layout makes "receipts, not promises" visible, and the warning line makes
 tampering visible without a separate call.
+
+## D31 Break and repair tools (S5, 30 Nov 2026)
+**Decision.** Two new tools; repairs reuse the existing approval path.
+- `break_my_trip(trip_id, booking_id, kind, delay_hours?)` is a demo tool. Kinds:
+  `flight_cancelled`, `flight_delayed` (1-24 hours), `stay_unavailable`, `activity_closed`.
+  The kind must match the booking (a flight kind needs a flight booking).
+- `find_repairs(trip_id)` lists the open disruptions, what is at risk, the repair order and
+  real options with quote_ids. Like the searches, it writes only quotes.
+- Repairs go through `preview_change`, `change_booking` and `cancel_booking`, which now accept
+  bookings whose status is `disrupted`.
+
+**Why.** An `apply_repair` tool would be a second approval path that assistants could take
+without showing a preview (D23).
+
+## D32 What a disruption changes (S5, 30 Nov 2026)
+**Decision.** One transaction under the trip lock:
+1. Insert a `disruptions` row (`dr_...`) with the booking, kind and details.
+2. Cancelled, unavailable or closed: the booking and its trip item become `disrupted`.
+3. Delayed: the booking stays `confirmed`, and **nothing that earlier receipts hash or verify
+   against changes**. Booking rows, booking lines, inventory and trip item times are untouched.
+   The new times live only in the disruption's details, as an overlay that `find_repairs`, the
+   trip summary and the receipt read. Other trips holding the same flight are never affected.
+4. Issue a receipt with action `disruption`. Its hashed payload holds the disruption (id, kind,
+   delay and new times), a booking snapshot, the items at risk with reasons, `ledger: []` (no
+   money moves) and the totals.
+5. Bump `trips.version`, so any open preview goes stale.
+
+Breaking a booking that already has an open disruption of the same kind returns the original
+receipt with `duplicate: true`; a different kind is refused ("repair it first"). A booking can
+be delayed once. The booking must belong to the trip and must not have started.
+
+Tests check that earlier booking receipts still verify after a delay, a cancellation and a
+repair.
+
+## D33 Who pays when the provider breaks something (refines D25, 30 Nov 2026)
+**Decision.** D25 covers cancellations the user chooses. The refund basis is worked out in
+`preview_change`, stored in the preview, and applied exactly on approval (D23):
+- **Provider disruption** (`flight_cancelled`, `stay_unavailable`, `activity_closed`) on the
+  booking itself: 100%, even inside 48 hours.
+- **Delay of 3 hours or more:** 100%. **Delay under 3 hours:** the times shift but D25 applies;
+  `refund_basis` and the receipt say "delay under 3 hours, so the standard policy applies".
+- **Knock-on items** (for example the hotel when the flight was cancelled): 100% only if
+  `find_repairs` would currently flag them at risk, labelled "knock-on from provider disruption
+  dr_...". An item that is no longer at risk follows D25.
+- Anything else follows D25.
+
+`refund_basis` (type, disruption id and text) goes into the preview and into the hashed
+receipt payload, and the readable receipt prints it.
+
+**Why.** The user isn't at fault for a provider failure. A short delay is a normal travel
+event, and the full refund should go only to items the disruption actually breaks.
+
+## D34 At risk, repair order and closure (refines D26, 30 Nov 2026)
+**Decision.**
+- At break time, the disrupted item's descendants (D26) are recorded as the items to watch.
+- **What is at risk is worked out again on every `find_repairs` call** (and in each preview),
+  from current rows plus the delay overlay:
+  - A stay is at risk if no live flight on the trip reaches its city on the check-in day or the
+    day before. The cancelled flight doesn't count; a delayed one counts at its new time.
+  - An activity is at risk if its flight now lands less than 1 hour before it starts, or if no
+    stay still covers it and no flight lands that day at least an hour before.
+- Order: the disrupted item, then stays, then activities, each by start time.
+- **`find_repairs` never writes a closure or an acceptance.** A delay with nothing at risk
+  stays open as "no action needed" and blocks nothing.
+- **A disruption closes only through an approved repair:** a `change_booking` or
+  `cancel_booking` on its item or a watched item, after which the item is no longer broken and
+  nothing is at risk. The closing receipt lists it under `disruptions_closed`.
+
+## D35 Repair options (30 Nov 2026)
+**Decision.** Options come from real inventory through the provider, using the booking's own
+units, and get real quotes (15 minutes).
+- Flight: same route on the same day, then +/-1 and +/-2 days. For a delay, only flights that
+  land before the delayed arrival.
+- Stay: other hotels on the same dates for an unavailable stay. For a late or early arrival,
+  check-in moves to the new arrival day (same hotel first).
+- Activity: other activities or slots the same day, at least an hour after arrival, then the
+  next day.
+- Up to 3 options per item. Each has quote_id, what, when, price, `refund_back`, `net_cost`,
+  `trip_total_after`, `remaining_budget_after` and `fits_budget`. Ranked by fits budget, then
+  closeness to the original time, then price.
+- Every item also has a cancel-only option and the exact `preview_change` call.
+
+## D36 Honest failure (30 Nov 2026)
+**Decision.** An item with no option that fits the budget gets `repairable: false` (still
+`ok: true`), plain reasons, and what the user could change: another date with seats, a budget
+raise of a stated amount, a connecting city, or fewer travellers. Real options that only break
+the budget are listed separately as `options_over_budget`, since D22 allows booking over budget
+with a warning. They never count as repairable. No option is ever invented.
+
+## D37 Replies (30 Nov 2026)
+**Decision.** `break_my_trip` replies like every write: `receipt_text`, `page`, `changed`,
+`trip_total` and `remaining_budget`. Every write reply tells the assistant to show
+`receipt_text` in full, including the last lines (hash, previous hash, re-read time and the
+verify_receipt line), and to give the page link. `get_trip_summary` adds `open_disruptions` and
+a delay note on delayed items.
+
+## D38 Tests (30 Nov 2026)
+**Unit tests on Postgres:**
+- each kind
+- a delay that does and doesn't put dependents at risk
+- the order flight, stay, activity
+- full refunds inside 48 hours for the disrupted booking and for at-risk knock-ons; D25 for
+  items not at risk and for delays under 3 hours
+- no repair: inventory at 0, and a budget that's too small
+- the wrong trip, and another trip's booking
+- breaking twice
+- another trip holding the same flight is untouched
+- disruption receipts verify, and fail when tampered with
+- earlier booking receipts still verify after a delay, a cancellation and a repair
+- `find_repairs` writes no closure
+
+**Concurrency:** two repairs of the same disruption approved at once (one applies, one is
+stale), and `break_my_trip` against an open preview (the preview comes back stale).
+
+**Live scenario:** the whole story on a throwaway trip, then a reset.
+
+## D39 Descriptions (30 Nov 2026)
+**Decision.** `break_my_trip` opens with "DEMO TOOL: simulates a provider disruption on one
+booking of this trip only. Real inventory and other trips are not affected." It says it is
+demo-only, is to be used only when the user asks to test or break their trip, and that refunds
+that follow from it are sample-data refunds for the demo. `find_repairs` says:
+- the options are real and quoted for 15 minutes
+- repair in the order given, and call it again after each repair
+- if `repairable` is false, explain the reasons and what could change
+- never suggest an option that isn't listed
