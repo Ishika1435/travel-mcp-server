@@ -267,8 +267,8 @@ def test_knock_on_no_longer_at_risk_follows_d25(db, now):
     trip_id, f, s, a = story(db, now)
     brk(db, now, trip_id, f)
     step = disruptions.find_repairs(db, trip_id, now)["repairs"][0]
-    same_day = next(o for o in step["options"] if same_day(o))
-    p = preview(db, now, trip_id, f, "change", same_day["quote_id"])
+    opt = next(o for o in step["options"] if same_day(o))
+    p = preview(db, now, trip_id, f, "change", opt["quote_id"])
     approve(db, now, trip_id, p["preview_id"], "change")
     late = item_of(db, s).starts_at - timedelta(hours=20)
     ps = preview(db, late, trip_id, s)
