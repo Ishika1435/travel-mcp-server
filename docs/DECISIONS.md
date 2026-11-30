@@ -600,6 +600,14 @@ be delayed once. The booking must belong to the trip and must not have started.
 Tests check that earlier booking receipts still verify after a delay, a cancellation and a
 repair.
 
+Found while building (1 Dec 2026):
+- A `flight_cancelled` may be added on top of an open delay, because a delay blocks nothing.
+  The cancellation's full refund then takes precedence over the delay rule.
+- `preview_change` refuses to "repair" a cancelled booking with the same flight, hotel night or
+  slot the provider cancelled; the inventory itself is untouched, so a search still shows it.
+- Disrupted bookings keep holding their seats or rooms until they are repaired. Booking clash
+  checks and `reset_demo_data` count them as held, so a reset gives them back.
+
 ## D33 Who pays when the provider breaks something (refines D25, 30 Nov 2026)
 **Decision.** D25 covers cancellations the user chooses. The refund basis is worked out in
 `preview_change`, stored in the preview, and applied exactly on approval (D23):
