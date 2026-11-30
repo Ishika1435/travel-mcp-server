@@ -240,3 +240,64 @@ def test_change_and_another_trips_booking_race_for_last_seat(seeded, now, route_
         assert held_b == 1
         if winners[0][0] == "booked":  # the change lost: X keeps flight A
             assert s.get(Booking, bk_x).status == "confirmed"
+
+
+# --- S5: repairs and break_my_trip under concurrency (D38) -------------------------------
+
+from receipts.domain import disruptions  # noqa: E402
+from receipts.models import Disruption  # noqa: E402
+
+
+def _break(seeded, now, trip_id, booking_id, kind="flight_cancelled"):
+    with Session(seeded) as s:
+        with s.begin():
+            rid, dup = disruptions.break_trip(s, trip_id=trip_id, booking_id=booking_id,
+                                              kind=kind, delay_hours=None, now=now)
+    return ("dup" if dup else "broken", rid)
+
+
+def _break_job(seeded, now, trip_id, booking_id):
+    return lambda: _break(seeded, now, trip_id, booking_id)
+
+
+def test_two_repairs_of_the_same_disruption_one_goes_stale(seeded, now, route_day):
+    rows, created = route_day
+    trip_id, bk = _booked(seeded, now, created, rows[0].title)
+    _break(seeded, now, trip_id, bk)
+    _, q1 = _trip_with_quote(seeded, now, rows[1].title, created)
+    _, q2 = _trip_with_quote(seeded, now, rows[2].title, created)
+    p1 = _preview(seeded, now, trip_id, bk, "change", q1)
+    p2 = _preview(seeded, now, trip_id, bk, "change", q2)
+    results = _run_all([_approve_job(seeded, now, trip_id, p1, "change"),
+                        _approve_job(seeded, now, trip_id, p2, "change")])
+    done = [r for r in results if r[0] == "done"]
+    stale = [r for r in results if r[0] == "error" and "out of date" in r[1]]
+    assert len(done) == 1 and len(stale) == 1, results
+    with Session(seeded) as s:
+        assert s.scalar(select(func.count()).select_from(LedgerEntry).where(
+            LedgerEntry.trip_id == trip_id, LedgerEntry.entry_type == "refund")) == 1
+        assert s.scalar(select(func.count()).select_from(Booking).where(
+            Booking.trip_id == trip_id, Booking.status == "confirmed")) == 1
+        closed = s.scalars(select(Disruption.repair_summary).where(
+            Disruption.trip_id == trip_id)).all()
+        assert closed == [{"receipt_id": done[0][1], "item_id": closed[0]["item_id"]}]
+
+
+def test_break_racing_an_open_preview_leaves_it_stale_or_refused(seeded, now, route_day):
+    rows, created = route_day
+    trip_id, bk = _booked(seeded, now, created, rows[0].title)
+    pid = _preview(seeded, now, trip_id, bk, "cancel")
+    results = _run_all([_break_job(seeded, now, trip_id, bk),
+                        _approve_job(seeded, now, trip_id, pid, "cancel")])
+    brk, appr = results
+    if brk[0] == "broken":  # break went first: the preview must come back stale
+        assert appr[0] == "error" and "out of date" in appr[1], results
+        with Session(seeded) as s:
+            assert s.get(Preview, pid).consumed_at is None
+            assert s.get(Booking, bk).status == "disrupted"
+    else:  # the cancel went first: nothing is left to break
+        assert appr[0] == "done" and brk[0] == "error" and "already cancelled" in brk[1], results
+    # Either way, exactly one of the two writes happened.
+    with Session(seeded) as s:
+        assert s.scalar(select(func.count()).select_from(Receipt)
+                        .where(Receipt.trip_id == trip_id)) == 3
