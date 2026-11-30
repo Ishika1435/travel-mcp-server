@@ -24,7 +24,7 @@ from receipts.domain.cities import BY_CODE
 from receipts.domain.formatting import day_label, inr, ist
 from receipts.domain.ledger import totals
 from receipts.errors import DomainError
-from receipts.config import IST
+from receipts.config import IST, receipt_page_url
 from receipts.models import (
     Booking, BookingLine, Inventory, LedgerEntry, Quote, QuoteLine, Receipt, Trip, TripItem,
 )
@@ -194,8 +194,15 @@ def receipt_line(receipt_id: str, seq: int) -> str:
             "database after it was saved.")
 
 
+def _receipt_text(session: Session, receipt_id: str) -> str:
+    from receipts.domain.receipt_text import receipt_text
+
+    return receipt_text(session, receipt_id)
+
+
 def write_next_step(receipt_id: str, seq: int, over_budget: bool) -> str:
     parts = [
+        "Show receipt_text to the user as the receipt.",
         "Tell the user what changed, the trip total and the remaining budget.",
         f"Always quote the receipt: receipt_id {receipt_id}, receipt #{seq} in the trip's "
         "chain, re-read from the database.",
@@ -239,6 +246,7 @@ def receipt_view(r: Receipt) -> dict[str, Any]:
         "hash": r.hash,
         "prev_hash": r.prev_hash,
         "read_back": "Re-read from the database after commit; hash verified.",
+        "page": receipt_page_url(r.id),
     }
 
 
@@ -265,6 +273,7 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
         "receipt": receipt_view(r),
     }
     out["receipt_line"] = receipt_line(r.id, r.seq)
+    out["receipt_text"] = _receipt_text(session, r.id)
     if tot.warning():
         out["budget_warning"] = tot.warning()
     out["next_step"] = write_next_step(r.id, r.seq, tot.warning() is not None)

@@ -28,3 +28,11 @@ def database_url() -> str:
         if url.startswith(prefix):
             return "postgresql+psycopg://" + url[len(prefix):]
     return url
+
+
+PUBLIC_URL = os.environ.get("PUBLIC_URL", "https://receipts-mcp.onrender.com").rstrip("/")
+
+
+def receipt_page_url(receipt_id: str) -> str:
+    """Read-only web page for a receipt (D30)."""
+    return f"{PUBLIC_URL}/receipt/{receipt_id}"

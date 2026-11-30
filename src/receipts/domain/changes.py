@@ -19,8 +19,8 @@ from receipts.domain import capacity, itinerary, trips
 from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain.booking import (
-    _busy, _id, _label, _sold_out, booking_view, describe, receipt_line, receipt_view,
-    write_next_step,
+    _busy, _id, _label, _receipt_text, _sold_out, booking_view, describe, receipt_line,
+    receipt_view, write_next_step,
 )
 from receipts.domain.formatting import check_choice, inr, ist
 from receipts.domain.ledger import totals
@@ -342,6 +342,7 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
         "policy": pay["policy"],
         "receipt": receipt_view(r),
         "receipt_line": receipt_line(r.id, r.seq),
+        "receipt_text": _receipt_text(session, r.id),
     }
     if pay.get("dependents") and r.action == "cancel":
         out["dependents_warning"] = (

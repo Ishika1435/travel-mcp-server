@@ -523,3 +523,46 @@ that only that trip was reset.
 **Why.** In a live Claude test, "reset everything" made the assistant offer a "system-wide
 demo reset that may clear every other trip's data". No such tool exists, and the server can't
 do it. That made the promise false, and it was alarming in a shared demo.
+
+### D28 addendum: reset records the chain it replaced (30 Nov 2026)
+`reset_demo_data` still deletes the trip's receipts. It's a demo tool, so the old receipts can
+no longer be verified after a reset. To keep the reset itself accountable, the new receipt #1
+(action `reset_demo_data`) carries `previous_chain` **inside its hashed payload**:
+- `length`: how many receipts the old chain had
+- `last_seq` and `last_hash`: the old chain's last receipt
+- `last_issued_at`: when that receipt was issued
+- `reset_at`: when the reset happened
+
+Changing any of these breaks the receipt's hash. The reply (`demo_only`, `previous_chain`) and
+the tool description say plainly that reset is a demo-only tool and that the reset is recorded
+as receipt #1 of the new chain.
+
+## D30 Readable receipts (30 Nov 2026)
+**Decision.**
+- `get_receipt(receipt_id)` returns `receipt_text`, a plain receipt with:
+  - the trip and its label
+  - the receipt number in the chain and the action
+  - the time in IST
+  - what was booked, changed (from and to) or cancelled, with dates and booking ids and each
+    booking's status now
+  - charge, refund and net
+  - the trip total and budget afterwards
+  - the refund rule and policy line for changes and cancels
+  - the hash and previous hash
+  - "Re-read from the database at <time>"
+  - a pointer to `verify_receipt`
+- **Built on every call from rows re-read from the database**: the receipt row, the live
+  bookings, the ledger entries written with it, the trip, and the preview behind a change or
+  cancel. Rendered text is never stored.
+- Every rendering runs the same checks as `verify_receipt`. A receipt that fails them starts with
+  "WARNING: THIS RECEIPT DOES NOT CHECK OUT." and the reason.
+- Every write reply (create, book, change, cancel, reset) includes the same `receipt_text`. The
+  descriptions and `next_step` tell assistants to show it to the user as the receipt.
+- **Read-only page:** `GET /receipt/<receipt_id>` shows the same text as `text/plain`, with no
+  login. It's limited per IP and sent with `noindex` and `no-store`. Receipt ids are
+  unguessable, so only someone who was given the link can see the page. Replies include it as
+  `page`; the base URL comes from `PUBLIC_URL`.
+
+**Why.** In live tests, assistants summarised bookings but never showed a receipt the user could
+keep. A fixed, readable layout makes "receipts, not promises" visible, and the warning line makes
+tampering visible without a separate call.

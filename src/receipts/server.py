@@ -15,10 +15,10 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import ToolAnnotations
 from pydantic import Field
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 
 from receipts import __version__, ratelimit
-from receipts.config import IST, WINDOW_START
+from receipts.config import IST, WINDOW_START, receipt_page_url
 from receipts.domain import search
 from receipts.domain.cities import city_list
 from receipts.domain.formatting import window_text
@@ -234,6 +234,7 @@ def create_trip(
 
     def read_back(s: Any) -> dict[str, Any]:
         from receipts.domain.ledger import totals
+        from receipts.domain.receipt_text import receipt_text
         from receipts.models import Receipt
 
         r = s.get(Receipt, receipt_id)
@@ -245,8 +246,10 @@ def create_trip(
                         f"{r.payload['trip']['preferences']['travellers']} traveller(s)."),
             "receipt": {"receipt_id": r.id, "seq": r.seq, "hash": r.hash,
                         "read_back": "Re-read from the database after commit."},
-            "next_step": ("Save the trip_id. Search with search_flights, search_stays or "
-                          "search_activities, then book with book_item(trip_id, quote_id)."),
+            "receipt_text": receipt_text(s, r.id),
+            "next_step": ("Save the trip_id. Show receipt_text to the user as the receipt. "
+                          "Search with search_flights, search_stays or search_activities, then "
+                          "book with book_item(trip_id, quote_id)."),
             "changed": "Created the trip.",
             "trip_total": tot.display()["trip_total"],
             "remaining_budget": tot.display()["remaining_budget"],
@@ -265,7 +268,8 @@ def create_trip(
         "returns the original receipt with duplicate: true and charges nothing. Returns the "
         "booking and a receipt re-read from the database after commit. After booking, always "
         "tell the user the receipt_id and its receipt number in the trip's chain (receipt_line "
-        "has the sentence), and offer to check it with verify_receipt. The reply ends with "
+        "has the sentence), show receipt_text to the user as the receipt, and offer to check "
+        "it with verify_receipt. The reply ends with "
         "changed, trip_total and remaining_budget. If the booking takes the trip over budget it "
         "still goes through and budget_warning explains by how much; tell the user. Fails with "
         "ok: false and a plain reason if the trip or quote is unknown, the quote expired, the "
@@ -358,8 +362,8 @@ def preview_change(
         "or rooms, and returns a receipt re-read from the database. Safe to retry: a preview "
         "can only be used once, and repeating it returns the original receipt with "
         "duplicate: true. A preview made before another change to the trip is rejected as out "
-        "of date. Always tell the user the receipt_id, its receipt number and the net amount, "
-        "and offer verify_receipt. Fails with ok: false and a plain reason."
+        "of date. Always show receipt_text to the user as the receipt, tell them the receipt_id, "
+        "its receipt number and the net amount, and offer verify_receipt. Fails with ok: false and a plain reason."
     ),
     annotations=WRITE,
 )
@@ -381,8 +385,9 @@ def change_booking(
         "preview under the sample-data policy, frees the seats or rooms, and returns a receipt "
         "re-read from the database. Items that depended on the booking are not cancelled; "
         "dependents_warning lists them. Safe to retry: repeating the same preview returns the "
-        "original receipt with duplicate: true. Always tell the user the receipt_id, its "
-        "receipt number and the refund, and offer verify_receipt. Fails with ok: false and a "
+        "original receipt with duplicate: true. Always show receipt_text to the user as the "
+        "receipt, tell them the receipt_id, its receipt number and the refund, and offer "
+        "verify_receipt. Fails with ok: false and a "
         "plain reason."
     ),
     annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True,
@@ -403,8 +408,10 @@ def cancel_booking(
         "Reset exactly one trip, given by trip_id, to empty so a test can start fresh. "
         "Argument: trip_id (exactly one, from create_trip). Removes that trip's bookings, "
         "receipts, ledger entries and previews, gives their seats and rooms back, keeps the "
-        "budget and preferences, and starts a new receipt chain at receipt #1. It never touches "
-        "any other trip. There is no way to reset all trips from here: no tool, option or mode "
+        "budget and preferences, and starts a new receipt chain at receipt #1. Reset is a demo-only tool: the old receipts "
+        "are deleted and can no longer be verified, and the reset itself is recorded as "
+        "receipt #1 of the new chain, which stores the old chain's length and last hash. Show "
+        "receipt_text to the user as the receipt. It never touches any other trip. There is no way to reset all trips from here: no tool, option or mode "
         "does that, and other people's trips cannot be cleared. If the user asks to reset "
         "everything, reset only the current trip and tell them that only this trip was reset. "
         "Anything that is not a single valid trip_id (such as 'all') is refused. Use it only "
@@ -467,6 +474,45 @@ def ledger_resource(trip_id: str) -> str:
 
 @mcp.tool(
     description=(
+        "Show a receipt in readable form, to give the user as their receipt. Argument: "
+        "receipt_id (from any write, or get_ledger). Returns receipt_text: the trip, the "
+        "receipt number in the trip's chain, the action, the time in IST, what was booked, "
+        "changed or cancelled with dates and booking ids, charge, refund and net, the trip "
+        "total afterwards, the refund policy when relevant, the hash and previous hash, and "
+        "when it was re-read from the database. It is rebuilt from the database on every call "
+        "and starts with a warning if the receipt no longer checks out. Also returns page, a "
+        "read-only web link to the same text. Show receipt_text to the user as it is. To prove "
+        "it in detail, call verify_receipt. An unknown receipt_id returns ok: false."
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def get_receipt(
+    receipt_id: Annotated[str, Field(description="The receipt_id to show, e.g. 'rc_Qw9...'.")],
+) -> dict[str, Any]:
+    from receipts.domain import receipts as rc
+    from receipts.domain.receipt_text import receipt_text
+
+    ratelimit.check()
+
+    def build(s: Any) -> dict[str, Any]:
+        text = receipt_text(s, receipt_id)
+        rid = receipt_id.strip()
+        return {
+            "ok": True,
+            "receipt_id": rid,
+            "valid": rc.verify(s, rid)["valid"],
+            "receipt_text": text,
+            "page": receipt_page_url(rid),
+            "next_step": (f"Show receipt_text to the user as the receipt. For a detailed proof, "
+                          f"call verify_receipt(\"{rid}\")."),
+        }
+
+    return _in_session(build)
+
+
+@mcp.tool(
+    description=(
         "Prove a receipt is genuine. Argument: receipt_id (from create_trip or book_item). "
         "Re-reads the database and checks that (1) the receipt still matches its hash, (2) the "
         "chain of receipts for its trip links correctly from the start up to it, and (3) the "
@@ -484,6 +530,27 @@ def verify_receipt(
 
     ratelimit.check()
     return _in_session(lambda s: rc.verify(s, receipt_id))
+
+
+@mcp.custom_route("/receipt/{receipt_id}", methods=["GET"])
+async def receipt_page(request: Request) -> PlainTextResponse:
+    """Read-only, no login: the same text as get_receipt (D30). Receipt ids are unguessable."""
+    from receipts.domain.receipt_text import receipt_text
+    from receipts.errors import DomainError
+
+    rid = request.path_params.get("receipt_id", "")
+    headers = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"}
+
+    def build() -> tuple[int, str]:
+        try:
+            ratelimit.check()
+            return 200, _in_session(lambda s: {"t": receipt_text(s, rid)})["t"]
+        except DomainError as e:
+            lines = [e.message, ""] + [f"- {a}" for a in e.alternatives]
+            return 404, "\n".join(lines)
+
+    status, body = await anyio.to_thread.run_sync(build)
+    return PlainTextResponse(body + "\n", status_code=status, headers=headers)
 
 
 @mcp.custom_route("/health", methods=["GET"])
