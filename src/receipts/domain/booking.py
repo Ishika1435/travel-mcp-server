@@ -145,15 +145,37 @@ def _confirmation(session: Session, trip: Trip, quote_id: str, cid: str) -> Prev
     return c
 
 
-def _check_confirmation(c: Preview, trip: Trip, quote_id: str, now: datetime) -> None:
+def material(terms: dict[str, Any]) -> dict[str, Any]:
+    """What the user agreed to (D40): the refund if cancelled now, its basis, whether the
+    regret window is offered, and whether it starts within 48 hours. Times that only move
+    with the clock, such as "free until 15:55", are not part of it."""
+    return {
+        "refund_if_cancelled_now": terms["refund_if_cancelled_now"],
+        "basis": terms["basis"],
+        "regret_window_offered": not terms["regret_window"].startswith("Not offered"),
+        "starts_within_48_hours": terms["starts_within_48_hours"],
+    }
+
+
+def _check_confirmation(c: Preview, quote: Quote, terms: dict[str, Any], quote_id: str,
+                        now: datetime) -> None:
+    """A confirmation is bound to its trip, its quote and the price and terms shown. It is
+    not bound to the trip version: several can be open at once (D40)."""
     if c.expires_at <= now:
         raise DomainError(f"Confirmation {c.id} expired at {ist(c.expires_at)}. Nothing was "
                           "booked.", _refresh(quote_id))
-    if c.trip_version != trip.version:
+    shown_price = int(c.payload.get("price_paise", c.net_paise))
+    if int(quote.price_paise) != shown_price:
         raise DomainError(
-            f"Confirmation {c.id} is out of date: the trip changed after these details were "
-            f"shown (version {c.trip_version} then, {trip.version} now), so the budget or terms "
-            "may differ. Nothing was booked.", _refresh(quote_id))
+            f"The price changed since it was shown: {inr(shown_price)} then, "
+            f"{inr(quote.price_paise)} now. Nothing was booked.", _refresh(quote_id))
+    before, after = material(c.payload["terms"]), material(terms)
+    if before != after:
+        what = "; ".join(f"{k.replace('_', ' ')}: {before[k]} then, {after[k]} now"
+                         for k in after if before.get(k) != after[k])
+        raise DomainError(
+            f"The cancellation terms changed since they were shown ({what}). Nothing was "
+            "booked.", _refresh(quote_id))
 
 
 def _book(session: Session, *, trip_id: str, quote_id: str, confirmation_id: str,
@@ -166,10 +188,10 @@ def _book(session: Session, *, trip_id: str, quote_id: str, confirmation_id: str
     if c.consumed_at is not None:
         return c.result_receipt_id, True
     quote, lines, inv_ids = _checks(session, trip, quote_id, now)
-    _check_confirmation(c, trip, quote_id, now)
     starts = min(i.starts_at for i in _inv(session, inv_ids))
     terms = regret.new_booking_terms(session, trip.id, inv_ids, int(quote.price_paise),
                                      starts, now)
+    _check_confirmation(c, quote, terms, quote_id, now)
 
     # Atomic capacity in id order, so two bookings never deadlock (D9).
     try:
@@ -215,6 +237,7 @@ def _book(session: Session, *, trip_id: str, quote_id: str, confirmation_id: str
                      "terms_shown_at": c.payload["shown_at"],
                      "confirmed_at": rc.iso(now),
                      "terms_shown": c.payload["terms"],
+                     "trip_total_after_shown_paise": c.payload.get("trip_total_after_paise"),
                      "what_this_proves": PROOF,
                  },
              })
@@ -271,6 +294,8 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
     session.add(Preview(id=cid, trip_id=trip.id, trip_version=trip.version, action="book",
                         target_booking_id=None, net_paise=price, expires_at=expires,
                         payload={"quote_id": quote.id, "details": details, "terms": terms,
+                                 "price_paise": price,
+                                 "trip_total_after_paise": after_net,
                                  "shown_at": rc.iso(now)}))
     session.flush()
     out: dict[str, Any] = {
@@ -295,9 +320,10 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
         "they asked) and the cancellation terms (free_cancellation_until, "
         "refund_if_cancelled_now, regret_window), and ask for a clear yes. Only after they say "
         f"yes, call book_item(trip_id, quote_id='{quote.id}', confirmation_id='{cid}') before "
-        f"{ist(expires)}. If they say no, do nothing; it expires by itself. Confirm and book one "
-        "item at a time: any booking or change on this trip makes other open confirmations "
-        "out of date.")
+        f"{ist(expires)}. If they say no, do nothing; it expires by itself. Several "
+        "confirmations can be open at once (for example a flight and a hotel the user agreed "
+        "to together); each stays valid unless its quote expires, its price or terms change, "
+        "or the item sells out.")
     out["changed"] = "Nothing: waiting for the user's yes."
     out["trip_total"] = inr(before.net_paise)
     out["remaining_budget"] = inr(before.remaining_paise)
@@ -440,6 +466,13 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
             "confirmed_at": ist(datetime.fromisoformat(conf["confirmed_at"])),
             "what_this_proves": conf["what_this_proves"],
         }
+        shown = conf.get("trip_total_after_shown_paise")
+        now_total = (body.get("totals") or {}).get("net_paise")
+        if shown is not None and now_total is not None and shown != now_total:
+            out["since_confirmation"] = (
+                f"Other bookings or changes were made after these details were shown, so the "
+                f"trip total is now {inr(now_total)}, not the {inr(shown)} shown. Tell the "
+                "user.")
     out["receipt_line"] = receipt_line(r.id, r.seq)
     out["receipt_text"] = _receipt_text(session, r.id)
     out["page"] = receipt_page_url(r.id)

@@ -139,7 +139,8 @@ def booking_terms(session: Session, booking: Booking, item: TripItem,
         note += (" The window has ended." if now >= w.until else
                  f" {left} of {REGRET_MAX_PER_TRIP} regret-window refunds left on this trip.")
     out = full_terms(int(booking.total_paise), item.starts_at, now, regret_until=until,
-                     regret_note=note, refund=refund, basis_text=basis["text"])
+                     regret_note=note, refund=refund,
+                     basis_text=f"If cancelled now: {basis['text']}")
     if basis["type"] in ("provider_disruption", "provider_delay", "knock_on"):
         out["free_cancellation_until"] = (f"while disruption {basis['disruption_id']} is "
                                           "unrepaired")
