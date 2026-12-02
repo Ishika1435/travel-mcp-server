@@ -56,6 +56,15 @@ def _trip_with_quote(seeded, now, title, created):
 
 
 def _race(seeded, now, jobs):
+    """Step 1 (D40) runs first for each caller, in its own transaction, as the separate tool
+    call it is; then every caller's step 2 races."""
+    confirmations = []
+    for trip_id, quote_id in jobs:
+        with Session(seeded) as s:
+            with s.begin():
+                first = booking.request_confirmation(s, trip_id=trip_id, quote_id=quote_id,
+                                                     now=now)
+        confirmations.append(first["confirmation_id"])
     barrier = threading.Barrier(len(jobs))
     results: list[tuple[str, str]] = [None] * len(jobs)  # type: ignore[list-item]
 
@@ -64,7 +73,8 @@ def _race(seeded, now, jobs):
         with Session(seeded) as s:
             try:
                 with s.begin():
-                    rid, dup = confirm_and_book(s, trip_id=trip_id, quote_id=quote_id, now=now)
+                    rid, dup = booking.book(s, trip_id=trip_id, quote_id=quote_id,
+                                            confirmation_id=confirmations[i], now=now)
                 results[i] = ("dup" if dup else "booked", rid)
             except DomainError as e:
                 results[i] = ("error", e.message)
@@ -248,7 +258,8 @@ def test_two_previews_approved_at_once_one_goes_stale(seeded, now, route_day):
     assert len(done) == 1 and len(stale) == 1, results
     with Session(seeded) as s:
         used = s.scalar(select(func.count()).select_from(Preview).where(
-            Preview.trip_id == trip_id, Preview.consumed_at.is_not(None)))
+            Preview.trip_id == trip_id, Preview.action != "book",
+            Preview.consumed_at.is_not(None)))
         assert used == 1
 
 
