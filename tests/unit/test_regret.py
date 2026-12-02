@@ -1,4 +1,7 @@
-"""D40: cancellation terms, the two-step book_item, and the 60-minute regret window."""
+"""D40: cancellation terms, the two-step book_item, and the 60-minute regret window.
+
+A confirmation is bound to its trip, quote and the price and terms shown, not to the trip
+version, so several can be open at once."""
 
 from __future__ import annotations
 
@@ -10,10 +13,12 @@ from sqlalchemy import func, select, update
 from receipts.config import IST
 from receipts.domain import booking, changes, disruptions, regret, search, trips
 from receipts.domain import receipts as rc
-from receipts.domain.formatting import ist
+from receipts.domain.formatting import inr, ist
 from receipts.domain.receipt_text import receipt_text
 from receipts.errors import DomainError
-from receipts.models import Booking, Inventory, LedgerEntry, Preview, QuoteLine, Receipt, Trip
+from receipts.models import (
+    Booking, Inventory, LedgerEntry, Preview, Quote, QuoteLine, Receipt, Trip,
+)
 from twostep import confirm_and_book
 
 NEAR = "2026-12-01"  # inside 48 hours of the test clock (30 Nov 2026, 10:00 IST)
@@ -170,22 +175,124 @@ def test_confirmation_is_single_use_and_bound_to_quote_and_trip(db, now):
     assert again == {"duplicate_receipt_id": rid}
 
 
-def test_confirmation_goes_stale_when_the_trip_changes(db, now):
+def stay_quote(db, now, city="Mumbai", check_in=NEAR, check_out="2026-12-03"):
+    return search.search_stays(db, city=city, check_in=check_in, check_out=check_out, guests=1,
+                               max_price_per_night_rupees=None, min_rating=None,
+                               sort_by="price", limit=3, now=now)["results"][0]
+
+
+def confirm(db, now, trip_id, quote_id):
+    return booking.request_confirmation(db, trip_id=trip_id, quote_id=quote_id, now=now)
+
+
+def test_flight_and_hotel_confirmed_together_then_both_booked(db, now):
+    """Several confirmations open at once; each books with the trip total of the moment."""
+    f, s = flights(db, now)[0], stay_quote(db, now)
+    f_price = db.scalar(select(Quote.price_paise).where(Quote.id == f["quote_id"]))
+    s_price = db.scalar(select(Quote.price_paise).where(Quote.id == s["quote_id"]))
+    # The budget covers either one alone, not both: D22 still warns at booking time.
+    trip_id = new_trip(db, now, budget=(max(f_price, s_price) + 100) // 100)
+    cf = confirm(db, now, trip_id, f["quote_id"])
+    cs = confirm(db, now, trip_id, s["quote_id"])
+    assert "budget_warning" not in cf and "budget_warning" not in cs
+
+    t = now + timedelta(minutes=1)
+    rf, dup_f = booking.book(db, trip_id=trip_id, quote_id=f["quote_id"],
+                             confirmation_id=cf["confirmation_id"], now=t)
+    rs, dup_s = booking.book(db, trip_id=trip_id, quote_id=s["quote_id"],
+                             confirmation_id=cs["confirmation_id"], now=t)
+    assert (dup_f, dup_s) == (False, False)
+    assert db.get(Trip, trip_id).version == 3
+    out = booking.reply(db, rs, False)
+    assert out["trip_total"] == inr(f_price + s_price)
+    assert "over" in out["budget_warning"]
+    assert "trip total is now" in out["since_confirmation"]
+    assert "since_confirmation" not in booking.reply(db, rf, False)
+    body = db.get(Receipt, rs).payload
+    assert body["confirmation"]["trip_total_after_shown_paise"] == s_price
+    assert body["totals"]["net_paise"] == f_price + s_price
+    all_valid(db, trip_id)
+
+
+def test_booking_or_cancelling_something_else_does_not_invalidate_a_confirmation(db, now):
     trip_id = new_trip(db, now)
     a = flights(db, now)[0]
     b = flights(db, now, origin="DEL", dest="BOM")[0]
-    ca = booking.request_confirmation(db, trip_id=trip_id, quote_id=a["quote_id"], now=now)
-    cb = booking.request_confirmation(db, trip_id=trip_id, quote_id=b["quote_id"], now=now)
-    booking.book(db, trip_id=trip_id, quote_id=a["quote_id"],
-                 confirmation_id=ca["confirmation_id"], now=now)
-    with pytest.raises(DomainError, match="out of date") as e:
-        booking.book(db, trip_id=trip_id, quote_id=b["quote_id"],
-                     confirmation_id=cb["confirmation_id"], now=now)
+    ca = confirm(db, now, trip_id, a["quote_id"])
+    bid = book(db, now, trip_id, b["quote_id"])                      # another booking
+    t = now + timedelta(minutes=3)
+    approve(db, t, trip_id, preview(db, t, trip_id, bid))            # and a cancellation
+    rid, dup = booking.book(db, trip_id=trip_id, quote_id=a["quote_id"],
+                            confirmation_id=ca["confirmation_id"], now=t)
+    assert dup is False and db.get(Receipt, rid).action == "book"
+    all_valid(db, trip_id)
+
+
+def test_a_changed_price_invalidates_the_confirmation(db, now):
+    trip_id = new_trip(db, now)
+    q = flights(db, now)[0]
+    c = confirm(db, now, trip_id, q["quote_id"])
+    db.execute(update(Quote).where(Quote.id == q["quote_id"])
+               .values(price_paise=Quote.price_paise + 50000))
+    with pytest.raises(DomainError, match="The price changed since it was shown") as e:
+        booking.book(db, trip_id=trip_id, quote_id=q["quote_id"],
+                     confirmation_id=c["confirmation_id"], now=now)
     assert "Nothing was booked" in e.value.message
-    fresh = booking.request_confirmation(db, trip_id=trip_id, quote_id=b["quote_id"], now=now)
-    _, dup = booking.book(db, trip_id=trip_id, quote_id=b["quote_id"],
-                          confirmation_id=fresh["confirmation_id"], now=now)
-    assert dup is False
+    assert db.scalar(select(func.count()).select_from(Booking)
+                     .where(Booking.trip_id == trip_id)) == 0
+
+
+def test_changed_terms_invalidate_the_confirmation(db, now):
+    """Shown with the regret window; by booking time this flight was already cancelled under
+    the window on this trip, so the window is no longer offered."""
+    trip_id = new_trip(db, now)
+    first = flights(db, now)[0]
+    second = same_flight(db, now, first["flight"])                   # same flight, new quote
+    c2 = confirm(db, now, trip_id, second["quote_id"])
+    assert c2["cancellation"]["basis"].startswith("regret window")
+    bid = book(db, now, trip_id, first["quote_id"])
+    t = now + timedelta(minutes=2)
+    approve(db, t, trip_id, preview(db, t, trip_id, bid))            # regret-window cancel
+    with pytest.raises(DomainError, match="cancellation terms changed") as e:
+        booking.book(db, trip_id=trip_id, quote_id=second["quote_id"],
+                     confirmation_id=c2["confirmation_id"], now=t)
+    assert "regret window offered: True then, False now" in e.value.message
+    fresh = confirm(db, t, trip_id, second["quote_id"])
+    assert fresh["cancellation"]["regret_window"].startswith("Not offered")
+
+
+def test_a_sold_out_item_invalidates_the_confirmation(db, now):
+    trip_id = new_trip(db, now)
+    q = flights(db, now)[0]
+    c = confirm(db, now, trip_id, q["quote_id"])
+    inv_id = db.scalar(select(QuoteLine.inventory_id).where(QuoteLine.quote_id == q["quote_id"]))
+    db.execute(update(Inventory).where(Inventory.id == inv_id).values(capacity_left=0))
+    with pytest.raises(DomainError, match="Sold out"):
+        booking.book(db, trip_id=trip_id, quote_id=q["quote_id"],
+                     confirmation_id=c["confirmation_id"], now=now)
+
+
+def test_the_clock_alone_does_not_invalidate_a_confirmation(db, now):
+    """'Free until' moves with the clock; that is not a change of terms."""
+    trip_id = new_trip(db, now)
+    q = flights(db, now)[0]
+    c = confirm(db, now, trip_id, q["quote_id"])
+    t = now + timedelta(minutes=10)
+    rid, _ = booking.book(db, trip_id=trip_id, quote_id=q["quote_id"],
+                          confirmation_id=c["confirmation_id"], now=t)
+    body = db.get(Receipt, rid).payload
+    assert body["cancellation"]["free_cancellation_until"] == ist(t + timedelta(minutes=60))
+    assert body["confirmation"]["terms_shown"]["free_cancellation_until"] == \
+        ist(now + timedelta(minutes=60))
+
+
+def test_summary_basis_reads_as_if_cancelled_now(db, now):
+    trip_id = new_trip(db, now)
+    bid = book(db, now, trip_id, flights(db, now)[0]["quote_id"])
+    item = next(i for i in trips.summary(db, trip_id, now + timedelta(minutes=5))["items"]
+                if i["booking_id"] == bid)
+    assert item["cancellation"]["basis"].startswith(
+        "If cancelled now: 5 minute(s) after booking, within the 60-minute regret window")
 
 
 def test_confirmation_expires(db, now):

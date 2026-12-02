@@ -32,9 +32,18 @@ async def test_confirm_book_and_regret_cancel(mcp_url):
         assert option["free_cancellation_until"]
         assert "regret window" in found["cancellation_note"]
 
-        # Step 1 books nothing.
+        stays = await call(client, "search_stays", {
+            "city": "Mumbai", "check_in": tomorrow, "guests": 1,
+            "check_out": (datetime.now(IST) + timedelta(days=2)).date().isoformat()})
+        stay = stays["results"][0]
+        assert stay["refund_if_cancelled_now"].endswith("(100%)")
+
+        # Step 1 books nothing, for the flight and the hotel together.
         args = {"trip_id": trip_id, "quote_id": option["quote_id"]}
         first = await call(client, "book_item", args)
+        stay_args = {"trip_id": trip_id, "quote_id": stay["quote_id"]}
+        stay_first = await call(client, "book_item", stay_args)
+        assert stay_first["status"] == "awaiting_confirmation", stay_first
         assert first["ok"] and first["status"] == "awaiting_confirmation", first
         assert first["needs_confirmation"] is True and first["booked"] is False
         terms = first["cancellation"]
@@ -57,8 +66,16 @@ async def test_confirm_book_and_regret_cancel(mcp_url):
         assert again["duplicate"] is True
         assert again["receipt"]["receipt_id"] == booked["receipt"]["receipt_id"]
 
+        # The hotel's confirmation is still valid after the flight was booked.
+        stay_booked = await call(client, "book_item", {
+            **stay_args, "confirmation_id": stay_first["confirmation_id"]})
+        assert stay_booked["ok"] and stay_booked["duplicate"] is False, stay_booked
+        assert "trip total is now" in stay_booked["since_confirmation"]
+
         summary = await call(client, "get_trip_summary", {"trip_id": trip_id})
-        item = summary["items"][0]
+        assert summary["item_count"] == 2
+        item = next(i for i in summary["items"] if i["kind"] == "flight")
+        assert item["cancellation"]["basis"].startswith("If cancelled now:")
         assert item["cancellation"]["refund_if_cancelled_now"].endswith("(100%)")
         assert "3 of 3 regret-window refunds left" in item["cancellation"]["regret_window"]
 
@@ -74,9 +91,9 @@ async def test_confirm_book_and_regret_cancel(mcp_url):
         assert "within the 60-minute regret window" in done["receipt_text"]
 
         ledger = await call(client, "get_ledger", {"trip_id": trip_id})
-        assert len(ledger["receipts"]) == 3
+        assert len(ledger["receipts"]) == 4
         for r in ledger["receipts"]:
             check = await call(client, "verify_receipt", {"receipt_id": r["receipt_id"]})
             assert check["valid"] is True, check
-        assert ledger["trip_total"] == "₹0"
+        assert ledger["trip_total"] == stay["quoted_price"]
         await call(client, "reset_demo_data", {"trip_id": trip_id})

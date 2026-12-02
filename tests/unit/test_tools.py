@@ -67,6 +67,8 @@ async def test_book_item_description_sets_the_two_step_confirmation():
     assert "Never call step 2 without the user's yes" in d
     assert "differs from what they asked" in d
     assert "free_cancellation_until" in d and "regret window" in d
+    assert "Several confirmations can be open at once" in d
+    assert "one item at a time" not in d and "out of date" not in d
     assert "receipt_id and its receipt number" in d and "verify_receipt" in d
     assert "confirmation_id" in tools["book_item"].input_schema["properties"]
     for name in ("search_flights", "search_stays", "search_activities"):
