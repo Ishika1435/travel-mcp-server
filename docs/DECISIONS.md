@@ -712,13 +712,14 @@ that follow from it are sample-data refunds for the demo. `find_repairs` says:
   - Without a `confirmation_id` it books nothing. It returns `ok: true`,
     `status: "awaiting_confirmation"`, `needs_confirmation: true`, the details, the full terms
     and a single-use `confirmation_id`.
-  - The confirmation is bound to the quote, the trip and the trip version. It expires after
+  - The confirmation is bound to the trip, the quote and the price and terms shown (not the
+    trip version; see the 2 Dec amendment below). It expires after
     15 minutes, or when the quote does.
   - Called again with the `confirmation_id`, `book_item` books.
   - A repeat with the same `confirmation_id`, or for a quote the trip already holds, returns
     the original receipt with `duplicate: true`.
-  - Any write to the trip makes open confirmations out of date. That is a plain error that
-    says to call step 1 again, so the descriptions say to confirm and book one item at a time.
+  - Several confirmations can be open at once. Booking or changing something else on the
+    trip does not invalidate them.
   - Confirmations reuse the `previews` table (`action = 'book'`, id `cf_...`).
 - **The book receipt records the confirmation in its hashed body.**
   - `cancellation` holds the terms as booked.
@@ -788,3 +789,29 @@ account.
   duplicates.
 - The live scenario `tests/scenarios/test_d40_regret.py` books tomorrow's flight through both
   steps, cancels inside the window for a full refund, verifies every receipt and resets.
+
+**Amendment, 2 Dec 2026 (v0.6.1): what a confirmation is bound to.**
+- **Before.** 0.6.0 bound each confirmation to the trip version, so booking a flight made the
+  hotel's open confirmation out of date. A user who agreed to both at once was asked again.
+- **Now.** A confirmation is bound to its trip, its quote and the price and terms shown. It
+  is refused only if:
+  - its quote or the confirmation expired
+  - the price changed
+  - the material terms changed: the refund if cancelled now, its basis, whether the regret
+    window is offered, and whether it starts within 48 hours
+  - the item sold out, or the trip already holds it
+  - it was already used, which returns the original receipt as a duplicate
+- **The clock alone is not a change.** "Free until 15:55" moving to 15:57 is not a change
+  of terms. It only moves in the user's favour.
+- **The budget is checked again at booking** with the trip total of that moment, and the D22
+  over-budget warning stays. The book receipt records the trip total that was shown. When it
+  differs, the reply says so in `since_confirmation`, for the assistant to tell the user.
+- **Summary wording.** In `get_trip_summary`, the basis now starts "If cancelled now:", so it
+  no longer reads as if the item were already cancelled.
+- **Tests.** They cover:
+  - a flight and a hotel confirmed together, then both booked
+  - another booking and a cancellation not invalidating a confirmation
+  - a changed price, changed terms and a sold-out item each invalidating one
+  - the clock alone not invalidating one
+
+  The live D40 scenario confirms a flight and a hotel together and books both.

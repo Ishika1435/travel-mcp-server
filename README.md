@@ -10,7 +10,7 @@ hash-chained to the trip's earlier receipts, and checkable with `verify_receipt`
 - **Health check:** `https://receipts-mcp.onrender.com/health`
 - **Receipt pages:** `https://receipts-mcp.onrender.com/receipt/<receipt_id>` (plain text,
   read-only)
-- **Version:** 0.6.0
+- **Version:** 0.6.1
 
 All inventory is **sample data**: synthetic flights, stays and activities for 10 Indian cities,
 1 Dec 2026 to 31 Mar 2027, with prices in rupees and times in IST. No real bookings or payments
@@ -89,8 +89,10 @@ Inspector). Nothing else is needed. Then ask, for example:
   happens after.
 - **Every booking is confirmed.** The first `book_item` call returns
   `status: "awaiting_confirmation"` and a single-use `confirmation_id`. The confirmation is
-  bound to the quote and the trip version, and expires in 15 minutes. Only the second call,
-  with that id, books.
+  bound to the trip, the quote and the price and terms shown, and expires in 15 minutes. Only
+  the second call, with that id, books. Several can be open at once, for example a flight and a
+  hotel agreed together. A confirmation fails only if its quote expired, the price or terms
+  changed, or the item sold out. The budget is checked again at booking.
 - **The receipt records the confirmation.** The book receipt hashes the terms as booked, the
   terms shown, when they were shown and that the booking was confirmed. This proves the terms
   were returned before booking, not that the user said yes: only the assistant talks to the
@@ -122,7 +124,7 @@ tool.
 ## Tests
 
 - **Unit tests** run on a real Postgres in GitHub Actions on every push (`pytest tests/unit`):
-  239 tests, including:
+  245 tests, including:
   - receipt chains and tamper checks
   - capacity races (8 trips for the last seat)
   - stale and duplicate approvals
