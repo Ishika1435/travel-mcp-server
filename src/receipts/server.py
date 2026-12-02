@@ -12,8 +12,9 @@ from typing import Annotated, Any, Callable
 
 import anyio.to_thread
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
-from pydantic import Field
+from pydantic import Field, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 
@@ -22,7 +23,7 @@ from receipts.config import IST, WINDOW_START, receipt_page_url
 from receipts.domain import search
 from receipts.domain.cities import city_list
 from receipts.domain.formatting import window_text
-from receipts.errors import safe_tool
+from receipts.errors import plain_validation_error, safe_tool
 
 logging.basicConfig(level=logging.INFO)
 
@@ -46,7 +47,22 @@ there is no way to reset all trips, so never offer a system-wide reset. No login
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
-mcp = MCPServer(
+class ReceiptsServer(MCPServer):
+    """B7: arguments of the wrong type, null or missing get the same plain ok: false result
+    as every other mistake, instead of the SDK's raw validation text."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        try:
+            return await super().call_tool(name, arguments, context)
+        except ToolError as e:
+            tool = self._tool_manager.get_tool(name)
+            if tool is None or not isinstance(e.__cause__, ValidationError):
+                raise
+            return tool.fn_metadata.convert_result(plain_validation_error(
+                name, tool.parameters, e.__cause__.errors(include_url=False)))
+
+
+mcp = ReceiptsServer(
     name="receipts-not-promises",
     title="Receipts, Not Promises",
     instructions=INSTRUCTIONS,
@@ -278,7 +294,8 @@ def create_trip(
         "refund_if_cancelled_now, the 60-minute regret window) and a single-use "
         "confirmation_id that expires in 15 minutes. Show the user the details and terms, "
         "point out anything that differs from what they asked (date, time, city, number of "
-        "people, price), and ask for a clear yes. Step 2: only after the user says yes, call "
+        "people, price; traveller_warning flags a different number of people than the trip "
+        "has), and ask for a clear yes. Step 2: only after the user says yes, call "
         "book_item again with the same trip_id and quote_id plus the confirmation_id. That "
         "books it and returns the booking, the cancellation terms and a receipt re-read from "
         "the database after commit, which records when the terms were shown and that the "
@@ -723,6 +740,23 @@ async def _lifespan(a: Any) -> AsyncIterator[Any]:
 
 app.router.lifespan_context = _lifespan
 
+class NoGetStream:
+    """A3: this server is stateless (D11) and never sends server-initiated messages, so a
+    GET /mcp stream would stay open doing nothing. The spec lets a server answer 405."""
+
+    def __init__(self, app: Any):
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if (scope.get("type") == "http" and scope.get("method") == "GET"
+                and scope.get("path", "").rstrip("/") == "/mcp"):
+            await PlainTextResponse(
+                "This MCP endpoint is stateless: send JSON-RPC requests with POST.",
+                status_code=405, headers={"Allow": "POST"})(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 # Outermost: remember each caller's address for the rate limits (D27).
 starlette_app = app
-app = ratelimit.ClientIPMiddleware(starlette_app)
+app = ratelimit.ClientIPMiddleware(NoGetStream(starlette_app))

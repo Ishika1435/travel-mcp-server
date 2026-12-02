@@ -28,6 +28,44 @@ def error_result(message: str, alternatives: list[str] | None = None) -> dict[st
     return {"ok": False, "error": message, "alternatives": alternatives or []}
 
 
+_WANT = {"number": "a number", "integer": "a whole number", "string": "text",
+         "boolean": "true or false", "object": "an object", "array": "a list"}
+
+
+def _want(schema: dict[str, Any]) -> str:
+    kinds = [s.get("type") for s in schema.get("anyOf", [schema]) if s.get("type") != "null"]
+    optional = any(s.get("type") == "null" for s in schema.get("anyOf", []))
+    text = " or ".join(_WANT.get(k, str(k)) for k in kinds if k) or "a valid value"
+    return text + (", or left out" if optional else "")
+
+
+def plain_validation_error(tool_name: str, schema: dict[str, Any],
+                           errors: list[dict[str, Any]]) -> dict[str, Any]:
+    """B7: the SDK rejects wrong types and missing arguments before our code runs. Say what
+    was wrong in plain words, in the same ok: false shape as every other error."""
+    props = schema.get("properties", {})
+    parts = []
+    for e in errors:
+        loc = e.get("loc") or ()
+        arg = str(loc[0]) if loc else "the arguments"
+        prop = props.get(arg, {})
+        if e.get("type") == "missing":
+            part = f"{arg} is missing"
+        else:
+            shown = repr(e.get("input"))
+            shown = "nothing (null)" if e.get("input") is None else (
+                shown if len(shown) <= 40 else shown[:37] + "...")
+            part = f"{arg} must be {_want(prop)}, but got {shown}"
+        if prop.get("description"):
+            part += f" ({prop['description'].rstrip('.')})"
+        parts.append(part)
+    return error_result(
+        f"{tool_name} didn't run: " + "; ".join(dict.fromkeys(parts)) + ". Nothing was changed.",
+        [f"Call {tool_name} again with these arguments fixed",
+         "If a detail is missing, ask the user for it rather than guessing"],
+    )
+
+
 def safe_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a tool so it always returns a result instead of raising."""
 
