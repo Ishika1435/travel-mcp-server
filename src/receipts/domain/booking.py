@@ -120,7 +120,8 @@ def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tu
     ).all()
     booking_id, receipt_id = _id("bk_"), rc.new_receipt_id()
     session.add(Booking(id=booking_id, trip_id=trip.id, quote_id=quote.id, kind=quote.kind,
-                        total_paise=quote.price_paise))
+                        total_paise=quote.price_paise,
+                        created_at=now))  # the regret window runs from here (D40)
     session.flush()
     session.add_all(BookingLine(booking_id=booking_id, inventory_id=l.inventory_id,
                                 unit_price_paise=l.unit_price_paise, units=l.units)

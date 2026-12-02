@@ -99,8 +99,11 @@ def _when(item: TripItem) -> str:
     return f"{start} to {end}"
 
 
-def summary(session: Session, trip_id: str) -> dict[str, Any]:
-    from receipts.domain import disruptions
+def summary(session: Session, trip_id: str, now: datetime | None = None) -> dict[str, Any]:
+    from receipts.config import IST
+    from receipts.domain import disruptions, regret
+
+    now = now or datetime.now(IST)
 
     t = get(session, trip_id)
     delays = disruptions.delay_notes(session, t.id)
@@ -130,6 +133,8 @@ def summary(session: Session, trip_id: str) -> dict[str, Any]:
         }
         if item.id in delays and item.status != "cancelled":
             entry["delay"] = delays[item.id]
+        if booking is not None and booking.status in ("confirmed", "disrupted"):
+            entry["cancellation"] = regret.booking_terms(session, booking, item, now)  # D40
         items.append(entry)
     tot = totals(session, t.id)
     n_receipts = session.scalar(select(func.count()).where(Receipt.trip_id == t.id))

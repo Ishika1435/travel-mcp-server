@@ -523,7 +523,7 @@ def get_trip_summary(trip_id: TripArg) -> dict[str, Any]:
     from receipts.domain import trips
 
     ratelimit.check(trip_id=trip_id)
-    return _in_session(lambda s: trips.summary(s, trip_id))
+    return _in_session(lambda s: trips.summary(s, trip_id, _now()))
 
 
 @mcp.tool(

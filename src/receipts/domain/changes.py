@@ -24,7 +24,7 @@ from receipts.domain.booking import (
 )
 from receipts.domain.formatting import check_choice, inr, ist
 from receipts.domain.ledger import totals
-from receipts.domain.policy import POLICY_TEXT, refund_for
+from receipts.domain.policy import POLICY_TEXT, REGRET_TEXT, REGRET_WINDOW, refund_for
 from receipts.errors import DomainError
 from receipts.models import (
     Booking, BookingLine, Inventory, LedgerEntry, Preview, Quote, QuoteLine, Receipt, Trip,
@@ -76,6 +76,8 @@ def preview(session: Session, *, trip_id: str, booking_id: str, action: str,
     old = rc.booking_snapshot(session, b.id)
     refund, basis = disruptions.refund_basis(session, trip.id, b, item, now)  # D33
     expires = now + PREVIEW_TTL
+    if basis["type"] == "regret_window":  # D40: the full refund holds only until the window ends
+        expires = min(expires, b.created_at + REGRET_WINDOW)
     new_info: dict[str, Any] | None = None
     charge = 0
 
@@ -146,7 +148,7 @@ def preview(session: Session, *, trip_id: str, booking_id: str, action: str,
         "charge_paise": charge,
         "net_paise": net,
         "dependents": deps,
-        "policy": POLICY_TEXT,
+        "policy": f"{POLICY_TEXT} {REGRET_TEXT}",
     }
     p = Preview(id=_id("pv_"), trip_id=trip.id, trip_version=trip.version, action=act,
                 target_booking_id=b.id, payload=payload, net_paise=net, expires_at=expires)
@@ -170,7 +172,7 @@ def preview(session: Session, *, trip_id: str, booking_id: str, action: str,
         "refund_basis": basis["text"],
         "new_charge": inr(charge),
         "net": _net_text(net),
-        "policy": POLICY_TEXT,
+        "policy": f"{POLICY_TEXT} {REGRET_TEXT}",
         "trip_total_after": inr(after_net),
         "remaining_budget_after": inr(before.budget_paise - after_net),
         "preview_expires_at": ist(expires),
@@ -223,6 +225,11 @@ def _approve(session: Session, *, trip_id: str, preview_id: str, action: str,
         raise DomainError(f"I can't find preview '{preview_id}' for trip {trip.id}.",
                           ["Run preview_change again and use the preview_id it returns",
                            "Check the trip_id and preview_id were copied exactly"])
+    if p.action == "book":
+        raise DomainError(f"{p.id} is a booking confirmation, not a preview of a change or "
+                          "cancellation.",
+                          ["Pass it to book_item as confirmation_id, after the user says yes",
+                           f"Run preview_change with action='{action}' for a {action}"])
     if p.action != action:
         other = "cancel_booking" if p.action == "cancel" else "change_booking"
         raise DomainError(f"Preview {p.id} is for a {p.action}, not a {action}.",

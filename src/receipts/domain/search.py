@@ -20,13 +20,25 @@ from receipts.domain.formatting import (
     check_choice, check_count, check_limit, check_price, day_label, inr, ist, ist_time,
     parse_day, rupees, window_text,
 )
+from receipts.domain.policy import compact_terms
 from receipts.domain.inventory import InventoryProvider, Offer, SyntheticProvider
 from receipts.errors import DomainError
 
 SOURCE = "sample data"
 NEXT_STEP = (
-    "Show the user the options. To book one, call book_item(trip_id, quote_id) within "
-    "15 minutes, while the quote holds its price. No trip yet? Call create_trip first."
+    "Show the user the options with their price and cancellation terms "
+    "(free_cancellation_until, refund_if_cancelled_now). To book one, call "
+    "book_item(trip_id, quote_id) within 15 minutes, while the quote holds its price: it "
+    "returns the details and terms with a confirmation_id and books nothing until you call "
+    "it again with the confirmation_id after the user says yes. No trip yet? Call create_trip "
+    "first."
+)
+CANCELLATION_NOTE = (
+    "free_cancellation_until and refund_if_cancelled_now assume the option is booked now: "
+    "full refund within 60 minutes of booking (the regret window) or 48 hours or more before "
+    "it starts; 50% within 48 hours; nothing once started. The regret window is once per item "
+    "per trip and at most 3 per trip, so book_item's confirmation step gives the exact terms "
+    "for the trip."
 )
 ACTIVITY_CATEGORIES = ("food", "heritage", "culture", "nature", "adventure")
 
@@ -60,6 +72,7 @@ def _envelope(kind: str, query: dict[str, Any], results: list[dict[str, Any]],
         "results": results,
     }
     if results:
+        out["cancellation_note"] = CANCELLATION_NOTE
         out["next_step"] = NEXT_STEP
     else:
         out["message"] = message or "No options matched."
@@ -124,6 +137,7 @@ def search_flights(session: Session, *, origin: str, destination: str, date: str
         results.append({
             "option": i,
             **_quote_fields(q),
+            **compact_terms(off.total_paise, off.starts_at, now),
             "price_per_person": inr(off.unit_total_paise),
             "flight": off.title,
             "airline": a.get("airline"),
@@ -238,6 +252,7 @@ def search_stays(session: Session, *, city: str, check_in: str, check_out: str, 
         results.append({
             "option": i,
             **_quote_fields(q),
+            **compact_terms(off.total_paise, off.starts_at, now),
             "hotel": off.title,
             "area": a.get("area"),
             "rating": float(off.rating) if off.rating is not None else None,
@@ -306,6 +321,7 @@ def search_activities(session: Session, *, city: str, date: str, participants: i
         results.append({
             "option": i,
             **_quote_fields(q),
+            **compact_terms(off.total_paise, off.starts_at, now),
             "price_per_person": inr(off.unit_total_paise),
             "activity": off.title,
             "category": a.get("category"),

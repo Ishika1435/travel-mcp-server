@@ -1,14 +1,22 @@
-"""Refund policy for sample data (D25)."""
+"""Refund policy for sample data (D25) and the cancellation terms shown before booking (D40)."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
-from receipts.domain.formatting import inr
+from receipts.domain.formatting import inr, ist
 
 POLICY_TEXT = ("Sample-data refund policy: full refund if cancelled at least 48 hours before it "
                "starts, 50% within 48 hours, nothing once it has started.")
+
+REGRET_WINDOW = timedelta(minutes=60)  # D40
+REGRET_MAX_PER_TRIP = 3
+REGRET_TEXT = ("Regret window: a full refund if cancelled within 60 minutes of booking with "
+               "book_item, as long as it hasn't started, even inside 48 hours. Once per item per "
+               "trip, at most 3 times per trip, and not for bookings made by change_booking.")
+FREE_BAND = timedelta(hours=48)
 
 
 @dataclass(frozen=True)
@@ -28,3 +36,60 @@ def refund_for(total_paise: int, starts_at: datetime, now: datetime) -> Refund:
     half = (total_paise // 2) // 100 * 100  # round down to whole rupees
     return Refund(half, 50, f"It starts in {int(hours)} hours (under 48), so the refund is 50%: "
                             f"{inr(half)}.")
+
+
+def regret_refund(total_paise: int, booked_at: datetime, now: datetime) -> Refund:
+    minutes = max(0, int((now - booked_at) / timedelta(minutes=1)))
+    return Refund(total_paise, 100,
+                  f"Booked {minutes} minute(s) ago, within the 60-minute regret window, so the "
+                  f"refund is full: {inr(total_paise)}.")
+
+
+def free_until(starts_at: datetime, now: datetime, regret_until: datetime | None) -> datetime | None:
+    """The last moment a cancellation is refunded in full, or None if that has passed."""
+    best = starts_at - FREE_BAND
+    if regret_until is not None:
+        best = max(best, min(regret_until, starts_at))
+    return best if best > now else None
+
+
+def _refund_now(refund: Refund) -> str:
+    return f"{inr(refund.paise)} ({refund.percent}%)"
+
+
+def compact_terms(total_paise: int, starts_at: datetime, now: datetime) -> dict[str, Any]:
+    """For a search result, assuming it is booked now and the regret window applies."""
+    until = now + REGRET_WINDOW
+    refund = (regret_refund(total_paise, now, now) if now < starts_at
+              else refund_for(total_paise, starts_at, now))
+    fu = free_until(starts_at, now, until)
+    return {
+        "free_cancellation_until": ist(fu) if fu else None,
+        "refund_if_cancelled_now": _refund_now(refund),
+    }
+
+
+def full_terms(total_paise: int, starts_at: datetime, now: datetime, *,
+               regret_until: datetime | None, regret_note: str, refund: Refund,
+               basis_text: str) -> dict[str, Any]:
+    """The full block for the confirmation step, the book reply and receipt, and the summary."""
+    fu = free_until(starts_at, now, regret_until)
+    if now >= starts_at:
+        after = "It has started, so cancelling refunds nothing."
+    elif fu is None:
+        after = (f"No free cancellation is left: 50% back until it starts at {ist(starts_at)}, "
+                 "nothing once it has started.")
+    elif fu >= starts_at:
+        after = f"It starts at {ist(starts_at)}; once it has started, cancelling refunds nothing."
+    else:
+        after = (f"After {ist(fu)}: 50% back until it starts at {ist(starts_at)}, nothing once "
+                 "it has started.")
+    return {
+        "free_cancellation_until": ist(fu) if fu else None,
+        "refund_if_cancelled_now": _refund_now(refund),
+        "basis": basis_text,
+        "regret_window": regret_note,
+        "after_that": after,
+        "starts_within_48_hours": bool(now < starts_at and starts_at - now < FREE_BAND),
+        "policy": f"{POLICY_TEXT} {REGRET_TEXT}",
+    }

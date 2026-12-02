@@ -273,7 +273,11 @@ def _basis(assessments: list[Assessment], booking: Booking, item: TripItem,
 
 def refund_basis(session: Session, trip_id: str, booking: Booking, item: TripItem,
                  now: datetime) -> tuple[Refund, dict[str, Any]]:
-    return _basis(assess(session, trip_id), booking, item, now)
+    """Disruption rules (D33) first, then the regret window (D40), then the 48-hour policy."""
+    from receipts.domain import regret
+
+    refund, basis = _basis(assess(session, trip_id), booking, item, now)
+    return regret.apply(session, booking, item, now, refund, basis)
 
 
 def is_cancelled_inventory(session: Session, trip_id: str, booking_id: str) -> set[str]:
