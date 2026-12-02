@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from receipts.domain.formatting import ist
+from receipts.domain.formatting import ist, redact_trip_id
 from receipts.errors import DomainError
 from receipts.models import Booking, BookingLine, LedgerEntry, Receipt
 
@@ -227,7 +227,9 @@ def verify(session: Session, receipt_id: str) -> dict[str, Any]:
         "ok": True,
         "valid": valid,
         "receipt_id": r.id,
-        "trip_id": r.trip_id,
+        "trip": redact_trip_id(r.trip_id),
+        "trip_note": ("The trip id is shortened on purpose: a receipt never gives access to "
+                      "its trip. Verification still uses the full chain on the server."),
         "seq": r.seq,
         "action": r.action,
         "issued_at": ist(datetime.fromisoformat(p["issued_at"])) if p.get("issued_at") else None,

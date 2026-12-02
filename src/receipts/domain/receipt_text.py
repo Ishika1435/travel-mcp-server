@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from receipts.domain import receipts as rc
 from receipts.domain.booking import describe
-from receipts.domain.formatting import inr, ist
+from receipts.domain.formatting import inr, ist, redact_trip_id
 from receipts.errors import DomainError
 from receipts.models import Booking, Preview, Receipt, Trip
 
@@ -115,7 +115,7 @@ def receipt_text(session: Session, receipt_id: str) -> str:
         out += ["WARNING: THIS RECEIPT DOES NOT CHECK OUT.", check["summary"], ""]
     out += [
         "RECEIPT - Receipts, Not Promises (sample data)",
-        f"Trip: {r.trip_id}" + (f' ("{label}")' if label else ""),
+        f"Trip: {redact_trip_id(r.trip_id)}" + (f' ("{label}")' if label else ""),
         f"Receipt #{r.seq} in this trip's chain: {r.id}",
         f"Action: {ACTION_TITLE.get(r.action, r.action)}",
         f"Time: {ist(datetime.fromisoformat(p['issued_at']))}" if p.get("issued_at") else "Time: unknown",

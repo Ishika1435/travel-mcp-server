@@ -30,6 +30,12 @@ def rupees(paise: int) -> int | float:
     return r if rem == 0 else int(paise) / 100
 
 
+def redact_trip_id(trip_id: str) -> str:
+    """'trp_iz_s…kQkg': enough to tell trips apart, never enough to open one (A1).
+    Trip ids are the only key to a trip, so receipts and their public page show this."""
+    return f"{trip_id[:8]}…{trip_id[-4:]}" if len(trip_id) > 12 else "trp_…"
+
+
 def ist(dt: datetime) -> str:
     """'05 Dec 2026, 06:40 IST'"""
     return dt.astimezone(IST).strftime("%d %b %Y, %H:%M IST")

@@ -42,7 +42,7 @@ def test_create_trip_receipt(db, now):
     trip_id, rid = new_trip(db, now)
     t = receipt_text(db, rid)
     common(t, rid, 1, "Trip created")
-    assert f'Trip: {trip_id} ("Goa test")' in t
+    assert f'Trip: {trip_id[:8]}…{trip_id[-4:]} ("Goa test")' in t and trip_id not in t
     assert "Budget: ₹1,20,000 for 2 traveller(s)" in t
 
 
