@@ -16,7 +16,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from receipts.domain import capacity, itinerary
+from receipts.domain import capacity, itinerary, regret
 from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain import trips
@@ -26,10 +26,12 @@ from receipts.domain.ledger import totals
 from receipts.errors import DomainError
 from receipts.config import IST, receipt_page_url
 from receipts.models import (
-    Booking, BookingLine, Inventory, LedgerEntry, Quote, QuoteLine, Receipt, Trip, TripItem,
+    Booking, BookingLine, Inventory, LedgerEntry, Preview, Quote, QuoteLine, Receipt, Trip,
+    TripItem,
 )
 
 MAX_ITEMS = 50  # D6
+CONFIRM_TTL = timedelta(minutes=15)  # D40
 UNIT_NOUN = {"flight": "seat", "stay": "room", "activity": "spot"}
 SEARCH_TOOL = {"flight": "search_flights", "stay": "search_stays", "activity": "search_activities"}
 
@@ -46,31 +48,36 @@ def _busy() -> DomainError:
     )
 
 
-def book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tuple[str, bool]:
-    """Book a quote into a trip. Returns (receipt_id, duplicate)."""
+def book(session: Session, *, trip_id: str, quote_id: str, confirmation_id: str | None,
+         now: datetime) -> tuple[str, bool]:
+    """Book a quote into a trip with a confirmation from request_confirmation (D40).
+    Returns (receipt_id, duplicate)."""
     try:
         with session.begin_nested():
             session.execute(text("SET LOCAL lock_timeout = '2s'"))
-            return _book(session, trip_id=trip_id, quote_id=(quote_id or "").strip(), now=now)
+            return _book(session, trip_id=trip_id, quote_id=(quote_id or "").strip(),
+                         confirmation_id=(confirmation_id or "").strip(), now=now)
     except OperationalError as e:
         if getattr(e.orig, "sqlstate", None) in ("55P03", "57014"):  # lock / statement timeout
             raise _busy() from None
         raise
 
 
-def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tuple[str, bool]:
-    trip = trips.lock(session, trip_id)
-
-    # Idempotency first (D21): a retry gets the original receipt even if the quote expired.
+def _existing(session: Session, trip_id: str, quote_id: str) -> str | None:
+    """Idempotency first (D21): a retry gets the original receipt even if the quote expired."""
     existing = session.scalar(
-        select(Booking).where(Booking.trip_id == trip.id, Booking.quote_id == quote_id)
+        select(Booking).where(Booking.trip_id == trip_id, Booking.quote_id == quote_id)
     )
-    if existing is not None:
-        # The receipt that created it: a book, or the change that brought this quote in.
-        rid = session.scalar(select(Receipt.id).where(Receipt.booking_id == existing.id)
-                             .order_by(Receipt.seq).limit(1))
-        return rid, True
+    if existing is None:
+        return None
+    # The receipt that created it: a book, or the change that brought this quote in.
+    return session.scalar(select(Receipt.id).where(Receipt.booking_id == existing.id)
+                          .order_by(Receipt.seq).limit(1))
 
+
+def _checks(session: Session, trip: Trip, quote_id: str,
+            now: datetime) -> tuple[Quote, list[QuoteLine], list[str]]:
+    """Everything that must hold before booking, shared by both steps."""
     if trip.status != "active":
         raise DomainError(f"Trip {trip.id} is closed, so nothing new can be booked on it.",
                           ["Call create_trip to start a new trip",
@@ -106,6 +113,63 @@ def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tu
             ["Cancel something first with preview_change and cancel_booking",
              "Start another trip with create_trip"],
         )
+    return quote, list(lines), inv_ids
+
+
+def _inv(session: Session, inv_ids: list[str]) -> list[Any]:
+    return session.execute(
+        select(Inventory.kind, Inventory.title, Inventory.city_code, Inventory.origin_code,
+               Inventory.starts_at, Inventory.ends_at, Inventory.capacity_left, Inventory.id)
+        .where(Inventory.id.in_(inv_ids))
+    ).all()
+
+
+def _refresh(quote_id: str) -> list[str]:
+    return [f"Call book_item(trip_id, quote_id='{quote_id}') again without a confirmation_id "
+            "for fresh details and terms, and ask the user again",
+            "If the quote has expired, search again for a fresh quote"]
+
+
+def _confirmation(session: Session, trip: Trip, quote_id: str, cid: str) -> Preview:
+    if not cid:
+        raise DomainError("book_item needs the user's confirmation first. Nothing was booked.",
+                          _refresh(quote_id))
+    c = session.scalar(select(Preview).where(Preview.id == cid)
+                       .with_for_update().execution_options(populate_existing=True))
+    if c is None or c.trip_id != trip.id or c.action != "book":
+        raise DomainError(f"I can't find confirmation '{cid}' for trip {trip.id}. Nothing was "
+                          "booked.", _refresh(quote_id))
+    if c.payload["quote_id"] != quote_id:
+        raise DomainError(f"Confirmation {cid} is for quote {c.payload['quote_id']}, not "
+                          f"{quote_id}. Nothing was booked.", _refresh(quote_id))
+    return c
+
+
+def _check_confirmation(c: Preview, trip: Trip, quote_id: str, now: datetime) -> None:
+    if c.expires_at <= now:
+        raise DomainError(f"Confirmation {c.id} expired at {ist(c.expires_at)}. Nothing was "
+                          "booked.", _refresh(quote_id))
+    if c.trip_version != trip.version:
+        raise DomainError(
+            f"Confirmation {c.id} is out of date: the trip changed after these details were "
+            f"shown (version {c.trip_version} then, {trip.version} now), so the budget or terms "
+            "may differ. Nothing was booked.", _refresh(quote_id))
+
+
+def _book(session: Session, *, trip_id: str, quote_id: str, confirmation_id: str,
+          now: datetime) -> tuple[str, bool]:
+    trip = trips.lock(session, trip_id)
+    dup = _existing(session, trip.id, quote_id)
+    if dup is not None:
+        return dup, True
+    c = _confirmation(session, trip, quote_id, confirmation_id)
+    if c.consumed_at is not None:
+        return c.result_receipt_id, True
+    quote, lines, inv_ids = _checks(session, trip, quote_id, now)
+    _check_confirmation(c, trip, quote_id, now)
+    starts = min(i.starts_at for i in _inv(session, inv_ids))
+    terms = regret.new_booking_terms(session, trip.id, inv_ids, int(quote.price_paise),
+                                     starts, now)
 
     # Atomic capacity in id order, so two bookings never deadlock (D9).
     try:
@@ -114,10 +178,7 @@ def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tu
         line = next(l for l in lines if l.inventory_id == e.inventory_id)
         raise _sold_out(session, quote, line, now) from None
 
-    inv = session.execute(
-        select(Inventory.kind, Inventory.title, Inventory.city_code, Inventory.origin_code,
-               Inventory.starts_at, Inventory.ends_at).where(Inventory.id.in_(inv_ids))
-    ).all()
+    inv = _inv(session, inv_ids)
     booking_id, receipt_id = _id("bk_"), rc.new_receipt_id()
     session.add(Booking(id=booking_id, trip_id=trip.id, quote_id=quote.id, kind=quote.kind,
                         total_paise=quote.price_paise,
@@ -147,8 +208,100 @@ def _book(session: Session, *, trip_id: str, quote_id: str, now: datetime) -> tu
                  "totals": tot.as_payload(),
                  "trip_version": int(session.scalar(
                      select(Trip.version).where(Trip.id == trip.id))),
+                 "cancellation": terms,  # D40: the terms as booked, hashed
+                 "confirmation": {
+                     "confirmation_id": c.id,
+                     "confirmed": True,
+                     "terms_shown_at": c.payload["shown_at"],
+                     "confirmed_at": rc.iso(now),
+                     "terms_shown": c.payload["terms"],
+                     "what_this_proves": PROOF,
+                 },
              })
+    c.consumed_at = now
+    c.result_receipt_id = receipt_id
+    session.flush()
     return receipt_id, False
+
+
+PROOF = ("The server returned these details and terms with this confirmation_id before "
+         "booking, and book_item was then called with it. This proves the terms were returned "
+         "before booking, not that the user said yes.")
+
+
+# --- step 1: details, terms and a confirmation_id; books nothing (D40) ---------------
+
+
+def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
+                         now: datetime) -> dict[str, Any]:
+    """Returns {"duplicate_receipt_id": ...} for an already-booked quote, else the
+    awaiting_confirmation reply. Writes only the confirmation row."""
+    quote_id = (quote_id or "").strip()
+    trip = trips.get(session, trip_id)
+    dup = _existing(session, trip.id, quote_id)
+    if dup is not None:
+        return {"duplicate_receipt_id": dup}
+    quote, lines, inv_ids = _checks(session, trip, quote_id, now)
+    inv = _inv(session, inv_ids)
+    left = {i.id: i.capacity_left for i in inv}
+    for l in lines:
+        if left[l.inventory_id] < l.units:
+            raise _sold_out(session, quote, l, now)
+    starts, ends = min(i.starts_at for i in inv), max(i.ends_at for i in inv)
+    price = int(quote.price_paise)
+    terms = regret.new_booking_terms(session, trip.id, inv_ids, price, starts, now)
+    before = totals(session, trip.id)
+    after_net = before.net_paise + price
+    remaining_after = before.budget_paise - after_net
+    details = {
+        "kind": quote.kind,
+        "what": _label(quote, inv),
+        "starts": ist(starts),
+        "ends": ist(ends),
+        "price": inr(price),
+        "source": "sample data",
+    }
+    if quote.kind == "flight":
+        details["from_to"] = (f"{BY_CODE[inv[0].origin_code].name} to "
+                              f"{BY_CODE[inv[0].city_code].name}")
+    else:
+        details["city"] = BY_CODE[inv[0].city_code].name
+    cid = _id("cf_")
+    expires = min(now + CONFIRM_TTL, quote.expires_at)
+    session.add(Preview(id=cid, trip_id=trip.id, trip_version=trip.version, action="book",
+                        target_booking_id=None, net_paise=price, expires_at=expires,
+                        payload={"quote_id": quote.id, "details": details, "terms": terms,
+                                 "shown_at": rc.iso(now)}))
+    session.flush()
+    out: dict[str, Any] = {
+        "ok": True,
+        "status": "awaiting_confirmation",
+        "needs_confirmation": True,
+        "booked": False,
+        "message": (f"Nothing is booked yet. Ready to book {details['what']}, "
+                    f"{details['starts']}, for {inr(price)}, once the user says yes."),
+        "details": details,
+        "cancellation": terms,
+        "trip_total_after": inr(after_net),
+        "remaining_budget_after": inr(remaining_after),
+        "confirmation_id": cid,
+        "confirmation_expires_at": ist(expires),
+    }
+    if remaining_after < 0:
+        out["budget_warning"] = (f"Booking this takes the trip {inr(-remaining_after)} over "
+                                 "budget. Tell the user before they say yes.")
+    out["next_step"] = (
+        "Show the user these details (what, when, price, and anything that differs from what "
+        "they asked) and the cancellation terms (free_cancellation_until, "
+        "refund_if_cancelled_now, regret_window), and ask for a clear yes. Only after they say "
+        f"yes, call book_item(trip_id, quote_id='{quote.id}', confirmation_id='{cid}') before "
+        f"{ist(expires)}. If they say no, do nothing; it expires by itself. Confirm and book one "
+        "item at a time: any booking or change on this trip makes other open confirmations "
+        "out of date.")
+    out["changed"] = "Nothing: waiting for the user's yes."
+    out["trip_total"] = inr(before.net_paise)
+    out["remaining_budget"] = inr(before.remaining_paise)
+    return out
 
 
 def _label(quote: Quote, inv: list[Any]) -> str:
@@ -275,12 +428,27 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
         "booking": booking_view(b),
         "receipt": receipt_view(r),
     }
+    body = r.payload or {}
+    if body.get("cancellation"):
+        out["cancellation"] = body["cancellation"]
+    if body.get("confirmation"):
+        conf = body["confirmation"]
+        out["confirmation"] = {
+            "confirmed": True,
+            "confirmation_id": conf["confirmation_id"],
+            "terms_shown_at": ist(datetime.fromisoformat(conf["terms_shown_at"])),
+            "confirmed_at": ist(datetime.fromisoformat(conf["confirmed_at"])),
+            "what_this_proves": conf["what_this_proves"],
+        }
     out["receipt_line"] = receipt_line(r.id, r.seq)
     out["receipt_text"] = _receipt_text(session, r.id)
     out["page"] = receipt_page_url(r.id)
     if tot.warning():
         out["budget_warning"] = tot.warning()
     out["next_step"] = write_next_step(r.id, r.seq, tot.warning() is not None)
+    if "cancellation" in out:
+        out["next_step"] = ("Tell the user the cancellation terms (free_cancellation_until and "
+                            "the regret window). " + out["next_step"])
     out["changed"] = ("Nothing (repeat of an earlier booking)." if duplicate
                       else f"Added {kind} booking {b['id']}: {inr(b['total_paise'])} charged.")
     out["trip_total"] = inr(tot.net_paise)

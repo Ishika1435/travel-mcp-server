@@ -31,8 +31,10 @@ Receipts, Not Promises: plan, book, change and cancel a trip within India.
 All inventory is sample data (synthetic flights, stays and activities) for 10 cities:
 {city_list()}. Travel dates {window_text()}. Prices are in Indian rupees, times in IST.
 Flow: create_trip (budget) -> search_flights / search_stays / search_activities ->
-book_item(trip_id, quote_id) -> get_trip_summary / get_ledger -> verify_receipt(receipt_id).
-Every search result has a quote_id that holds its price for 15 minutes. Every booking returns
+book_item(trip_id, quote_id) for details and terms -> user says yes ->
+book_item(trip_id, quote_id, confirmation_id) -> get_trip_summary / get_ledger -> verify_receipt(receipt_id).
+Every search result has a quote_id that holds its price for 15 minutes, and its
+cancellation terms. Never book without the user's yes to the details and terms. Every booking returns
 a receipt re-read from the database, chained by hash to the trip's earlier receipts.
 Every result has ok: true or ok: false. When ok is false, tell the user the error in plain
 words and offer the alternatives it lists. After each booking, tell the user what changed,
@@ -87,6 +89,12 @@ def ping() -> dict[str, Any]:
     }
 
 
+SEARCH_TERMS = (
+    "Each option also has free_cancellation_until and refund_if_cancelled_now, assuming it is "
+    "booked now. When showing options, give the price and these terms. Booking is two steps: "
+    "book_item returns the exact details and terms for this trip with a confirmation_id, and "
+    "books only when called again with it after the user says yes."
+)
 CityArg = Annotated[str, Field(description="City name or airport code, e.g. 'Mumbai', 'BOM' or 'Bombay'.")]
 DateArg = Annotated[str, Field(description="Date as YYYY-MM-DD, e.g. '2026-12-18'.")]
 LimitArg = Annotated[int, Field(description="How many options to return, 1 to 20. Default 8.")]
@@ -102,7 +110,7 @@ LimitArg = Annotated[int, Field(description="How many options to return, 1 to 20
         "passengers, the time the quote expires (15 minutes), departure and arrival in IST, and "
         "seats left. If nothing matches, ok is true with count 0 and a message plus alternatives "
         "such as nearby dates or a connecting city. Invalid input returns ok: false with a plain "
-        "reason."
+        "reason. " + SEARCH_TERMS
     ),
     annotations=READ_ONLY,
 )
@@ -135,7 +143,7 @@ def search_flights(
         "returned. Each option has a quote_id, the total quoted_price for all nights and rooms, "
         "the average per night, rating, area, check-in/out times in IST and rooms left. "
         "If nothing matches, ok is true with count 0 and alternatives. Invalid input returns "
-        "ok: false with a plain reason."
+        "ok: false with a plain reason. " + SEARCH_TERMS
     ),
     annotations=READ_ONLY,
 )
@@ -168,7 +176,7 @@ def search_stays(
         "person, sort_by 'time', 'price' or 'rating'. Each option has a quote_id, the total "
         "quoted_price for all participants, start and end time in IST, duration, meeting point "
         "and spots left. If nothing matches, ok is true with count 0 and alternatives. "
-        "Invalid input returns ok: false with a plain reason."
+        "Invalid input returns ok: false with a plain reason. " + SEARCH_TERMS
     ),
     annotations=READ_ONLY,
 )
@@ -263,20 +271,28 @@ def create_trip(
 
 @mcp.tool(
     description=(
-        "Book one search result into a trip. Only call this when the user has clearly asked to "
-        "book (for example 'book the cheapest' or 'yes, book it'). If they only asked to search "
-        "or plan, show the options and ask before booking. Arguments: trip_id (from "
-        "create_trip) and quote_id (from search_flights, search_stays or search_activities, "
-        "valid for 15 minutes). Safe to retry: booking the same quote on the same trip again "
-        "returns the original receipt with duplicate: true and charges nothing. Returns the "
-        "booking and a receipt re-read from the database after commit. After booking, always "
-        "tell the user the receipt_id and its receipt number in the trip's chain (receipt_line "
-        "has the sentence), show receipt_text to the user as the receipt, and offer to check "
-        "it with verify_receipt. The reply ends with "
-        "changed, trip_total and remaining_budget. If the booking takes the trip over budget it "
-        "still goes through and budget_warning explains by how much; tell the user. Fails with "
-        "ok: false and a plain reason if the trip or quote is unknown, the quote expired, the "
-        "item sold out, or the trip already has that item. To change or cancel a booking, use "
+        "Book one search result into a trip, in two steps. Step 1: call it with trip_id and "
+        "quote_id (from search_flights, search_stays or search_activities, valid 15 minutes). "
+        "It books nothing: it returns status 'awaiting_confirmation', the details (what, when, "
+        "price, trip total after), the cancellation terms (free_cancellation_until, "
+        "refund_if_cancelled_now, the 60-minute regret window) and a single-use "
+        "confirmation_id that expires in 15 minutes. Show the user the details and terms, "
+        "point out anything that differs from what they asked (date, time, city, number of "
+        "people, price), and ask for a clear yes. Step 2: only after the user says yes, call "
+        "book_item again with the same trip_id and quote_id plus the confirmation_id. That "
+        "books it and returns the booking, the cancellation terms and a receipt re-read from "
+        "the database after commit, which records when the terms were shown and that the "
+        "booking was confirmed. Never call step 2 without the user's yes. Confirm and book one "
+        "item at a time: any booking or change on the trip makes other open confirmations out "
+        "of date. Safe to retry: repeating step 2, or booking a quote this trip already holds, "
+        "returns the original receipt with duplicate: true and charges nothing. After booking, "
+        "tell the user the cancellation terms and the receipt_id with its receipt number "
+        "(receipt_line has the sentence), show receipt_text as the receipt, and offer "
+        "verify_receipt. Replies end with changed, trip_total and remaining_budget. A booking "
+        "that goes over budget still goes through and budget_warning says by how much; tell "
+        "the user before they say yes. Fails with ok: false and a plain reason if the trip, "
+        "quote or confirmation is unknown, expired or out of date, the item sold out, or the "
+        "trip already has that item. To change or cancel a booking, use "
         "preview_change instead."
     ),
     annotations=WRITE,
@@ -285,12 +301,21 @@ def create_trip(
 def book_item(
     trip_id: TripArg,
     quote_id: Annotated[str, Field(description="The quote_id of the option to book, e.g. 'q_Xy1...'.")],
+    confirmation_id: Annotated[str | None, Field(description=(
+        "Leave out on the first call. After the user says yes to the details and terms from "
+        "the first call, pass its confirmation_id ('cf_...') to book."))] = None,
 ) -> dict[str, Any]:
     from receipts.domain import booking
 
     ratelimit.check(trip_id=trip_id, write=True)
+    if not confirmation_id:  # step 1 (D40): details, terms and a confirmation_id only
+        first = _in_session(lambda s: booking.request_confirmation(
+            s, trip_id=trip_id, quote_id=quote_id, now=_now()))
+        if "duplicate_receipt_id" not in first:
+            return first
+        return _in_session(lambda s: booking.reply(s, first["duplicate_receipt_id"], True))
     receipt_id, duplicate = _in_session(lambda s: booking.book(
-        s, trip_id=trip_id, quote_id=quote_id, now=_now()))
+        s, trip_id=trip_id, quote_id=quote_id, confirmation_id=confirmation_id, now=_now()))
     try:
         return _in_session(lambda s: booking.reply(s, receipt_id, duplicate))
     except Exception:
@@ -513,7 +538,9 @@ def find_repairs(trip_id: TripArg) -> dict[str, Any]:
         "Show a trip: every booked item with its status, price, booking_id and receipt_id, "
         "plus budget, spent, refunded, trip_total and remaining_budget (worked out from the "
         "ledger), and whether the receipt chain is intact. Argument: trip_id. Use it whenever "
-        "the user asks what is booked or how much is left. Also lists open_disruptions from "
+        "the user asks what is booked or how much is left. Each active booking has "
+        "cancellation: free_cancellation_until, refund_if_cancelled_now, its basis and the "
+        "regret window, as they stand now. Also lists open_disruptions from "
         "break_my_trip; for those, call find_repairs."
     ),
     annotations=READ_ONLY,

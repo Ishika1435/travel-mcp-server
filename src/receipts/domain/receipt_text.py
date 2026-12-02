@@ -71,6 +71,28 @@ def _disruption_lines(session: Session, r: Receipt, p: dict[str, Any]) -> list[s
     return out
 
 
+def _terms_lines(p: dict) -> list[str]:
+    """D40: the cancellation terms as booked, and the confirmation, both from the hashed body."""
+    out: list[str] = []
+    t = p.get("cancellation")
+    if t:
+        out += [
+            f"Free cancellation until: {t['free_cancellation_until'] or 'none left'}",
+            f"Refund if cancelled at booking time: {t['refund_if_cancelled_now']} "
+            f"({t['basis']})",
+            f"Regret window: {t['regret_window']}",
+            f"After that: {t['after_that']}",
+        ]
+    c = p.get("confirmation")
+    if c:
+        out.append(
+            f"Confirmed: details and terms returned at "
+            f"{ist(datetime.fromisoformat(c['terms_shown_at']))} with {c['confirmation_id']}; "
+            f"booked with that confirmation at {ist(datetime.fromisoformat(c['confirmed_at']))}. "
+            "This shows the terms were returned before booking, not that the user said yes.")
+    return out
+
+
 def receipt_text(session: Session, receipt_id: str) -> str:
     r = session.get(Receipt, (receipt_id or "").strip())
     if r is None:
@@ -105,6 +127,7 @@ def receipt_text(session: Session, receipt_id: str) -> str:
                    f"{p['trip']['preferences'].get('travellers', 1)} traveller(s)")
     elif r.action == "book":
         out += _booking_lines(session, r.booking_id, "Booked")
+        out += _terms_lines(p)
     elif r.action in ("change", "cancel"):
         preview = session.get(Preview, p.get("preview_id"))
         if r.action == "change":
