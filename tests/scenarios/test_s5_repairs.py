@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from live_twostep import book_confirmed
 from mcp import Client
 
 DATE = "2027-03-16"
@@ -22,10 +23,10 @@ async def flight_and_stay(client: Client) -> tuple[str, str, str]:
                                                     "date": DATE, "passengers": 2,
                                                     "sort_by": "departure"})
     early = next(f for f in flights["results"] if int(f["arrives"][13:15]) < 19)
-    f = await call(client, "book_item", {"trip_id": trip_id, "quote_id": early["quote_id"]})
+    f = await book_confirmed(client, {"trip_id": trip_id, "quote_id": early["quote_id"]})
     stays = await call(client, "search_stays", {"city": "Mumbai", "check_in": DATE,
                                                 "check_out": "2027-03-18", "guests": 2})
-    s = await call(client, "book_item", {"trip_id": trip_id,
+    s = await book_confirmed(client, {"trip_id": trip_id,
                                          "quote_id": stays["results"][0]["quote_id"]})
     assert f["ok"] and s["ok"], (f, s)
     return trip_id, f["booking"]["booking_id"], s["booking"]["booking_id"]

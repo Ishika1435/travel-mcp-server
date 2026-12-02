@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import func, select, update
 
+from twostep import confirm_and_book
 from receipts.domain import booking, changes, search, trips
 from receipts.domain import receipts as rc
 from receipts.domain.ledger import totals
@@ -29,7 +30,7 @@ def flights(db, now, date="2027-01-15"):
 
 
 def book(db, now, trip_id, quote_id):
-    rid, _ = booking.book(db, trip_id=trip_id, quote_id=quote_id, now=now)
+    rid, _ = confirm_and_book(db, trip_id=trip_id, quote_id=quote_id, now=now)
     return db.get(Receipt, rid).booking_id
 
 

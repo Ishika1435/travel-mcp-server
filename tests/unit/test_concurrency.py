@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
+from twostep import confirm_and_book
 from receipts.domain import booking, search, trips
 from receipts.errors import DomainError
 from receipts.models import Booking, BookingLine, Inventory, Quote, Receipt, Trip
@@ -63,7 +64,7 @@ def _race(seeded, now, jobs):
         with Session(seeded) as s:
             try:
                 with s.begin():
-                    rid, dup = booking.book(s, trip_id=trip_id, quote_id=quote_id, now=now)
+                    rid, dup = confirm_and_book(s, trip_id=trip_id, quote_id=quote_id, now=now)
                 results[i] = ("dup" if dup else "booked", rid)
             except DomainError as e:
                 results[i] = ("error", e.message)
@@ -99,6 +100,41 @@ def test_same_quote_sent_five_times_at_once_books_once(seeded, now, scarce_fligh
     kinds = sorted(r[0] for r in results)
     assert kinds == ["booked", "dup", "dup", "dup", "dup"], results
     assert len({r[1] for r in results}) == 1  # every caller got the same receipt id
+    with Session(seeded) as s:
+        assert s.scalar(select(func.count()).select_from(Booking)
+                        .where(Booking.trip_id == trip_id)) == 1
+        assert s.scalar(select(Inventory.capacity_left).where(Inventory.id == info["id"])) == 0
+
+
+def test_same_confirmation_sent_five_times_at_once_books_once(seeded, now, scarce_flight):
+    """D40: the user said yes once; five retries of step 2 race. One booking, one receipt."""
+    info, created = scarce_flight
+    trip_id, quote_id = _trip_with_quote(seeded, now, info["title"], created)
+    with Session(seeded) as s:
+        cf = booking.request_confirmation(s, trip_id=trip_id, quote_id=quote_id,
+                                          now=now)["confirmation_id"]
+        s.commit()
+    barrier = threading.Barrier(5)
+    results: list = [None] * 5
+
+    def run(i):
+        barrier.wait()
+        with Session(seeded) as s:
+            try:
+                with s.begin():
+                    rid, dup = booking.book(s, trip_id=trip_id, quote_id=quote_id,
+                                            confirmation_id=cf, now=now)
+                results[i] = ("dup" if dup else "booked", rid)
+            except DomainError as e:
+                results[i] = ("error", e.message)
+
+    threads = [threading.Thread(target=run, args=(i,)) for i in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+    assert sorted(r[0] for r in results) == ["booked", "dup", "dup", "dup", "dup"], results
+    assert len({r[1] for r in results}) == 1
     with Session(seeded) as s:
         assert s.scalar(select(func.count()).select_from(Booking)
                         .where(Booking.trip_id == trip_id)) == 1
@@ -163,7 +199,7 @@ def _book_job(seeded, now, trip_id, quote_id):
     def job():
         with Session(seeded) as s:
             with s.begin():
-                rid, dup = booking.book(s, trip_id=trip_id, quote_id=quote_id, now=now)
+                rid, dup = confirm_and_book(s, trip_id=trip_id, quote_id=quote_id, now=now)
         return ("dup" if dup else "booked", rid)
     return job
 
@@ -172,7 +208,7 @@ def _booked(seeded, now, created, title):
     trip_id, quote_id = _trip_with_quote(seeded, now, title, created)
     with Session(seeded) as s:
         with s.begin():
-            rid, _ = booking.book(s, trip_id=trip_id, quote_id=quote_id, now=now)
+            rid, _ = confirm_and_book(s, trip_id=trip_id, quote_id=quote_id, now=now)
         booking_id = s.get(Receipt, rid).booking_id
     return trip_id, booking_id
 

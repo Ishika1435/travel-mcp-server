@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import select, update
 
+from twostep import confirm_and_book
 from receipts.config import IST
 from receipts.domain import booking, capacity, itinerary, search, trips
 from receipts.domain.policy import refund_for
@@ -21,7 +22,7 @@ def new_trip(db, now):
 
 def book_first(db, now, trip_id, tool, **kw):
     out = getattr(search, tool)(db, now=now, limit=1, **kw)
-    rid, _ = booking.book(db, trip_id=trip_id, quote_id=out["results"][0]["quote_id"], now=now)
+    rid, _ = confirm_and_book(db, trip_id=trip_id, quote_id=out["results"][0]["quote_id"], now=now)
     return db.scalar(select(TripItem).where(TripItem.booking_id == db.get(Receipt, rid).booking_id))
 
 
@@ -75,7 +76,7 @@ def test_activity_without_stay_depends_on_same_day_flight(db, now):
              if datetime.strptime(r["starts"], "%d %b %Y, %H:%M IST").replace(tzinfo=IST) >= arrives]
     if not later:
         pytest.skip("no activity after this flight lands on that day")
-    rid, _ = booking.book(db, trip_id=trip_id, quote_id=later[0]["quote_id"], now=now)
+    rid, _ = confirm_and_book(db, trip_id=trip_id, quote_id=later[0]["quote_id"], now=now)
     a = db.scalar(select(TripItem).where(TripItem.booking_id == db.get(Receipt, rid).booking_id))
     assert a.depends_on == f.id
 

@@ -7,6 +7,7 @@ tests/unit/test_concurrency.py on CI Postgres.
 
 from __future__ import annotations
 
+from live_twostep import book_confirmed
 from mcp import Client
 
 DATE = "2027-03-09"
@@ -39,7 +40,7 @@ async def test_plan_book_audit(mcp_url):
         trip_id = await new_trip(client)
         option = await first_flight(client)
 
-        booked = await call(client, "book_item", {"trip_id": trip_id, "quote_id": option["quote_id"]})
+        booked = await book_confirmed(client, {"trip_id": trip_id, "quote_id": option["quote_id"]})
         assert booked["ok"] and booked["duplicate"] is False, booked
         assert booked["booking"]["price"] == option["quoted_price"]
         assert "hash verified" in booked["receipt"]["read_back"]
@@ -69,7 +70,7 @@ async def test_already_booked_with_a_new_quote(mcp_url):
     async with Client(mcp_url) as client:
         trip_id = await new_trip(client)
         option = await first_flight(client)
-        await call(client, "book_item", {"trip_id": trip_id, "quote_id": option["quote_id"]})
+        await book_confirmed(client, {"trip_id": trip_id, "quote_id": option["quote_id"]})
         fresh = await first_flight(client)
         assert fresh["flight"] == option["flight"]
         out = await call(client, "book_item", {"trip_id": trip_id, "quote_id": fresh["quote_id"]})
@@ -81,7 +82,9 @@ async def test_over_budget_warns_but_books(mcp_url):
     async with Client(mcp_url) as client:
         trip_id = await new_trip(client, budget=1000)
         option = await first_flight(client)
-        out = await call(client, "book_item", {"trip_id": trip_id, "quote_id": option["quote_id"]})
+        first = await call(client, "book_item", {"trip_id": trip_id, "quote_id": option["quote_id"]})
+        assert first["status"] == "awaiting_confirmation" and "over budget" in first["budget_warning"]
+        out = await book_confirmed(client, {"trip_id": trip_id, "quote_id": option["quote_id"]})
         assert out["ok"] is True and "over its ₹1,000 budget" in out["budget_warning"]
 
 
@@ -113,8 +116,8 @@ async def test_stay_and_activity_bookings_read_back(mcp_url):
         act = await call(client, "search_activities", {"city": "Kochi", "date": DATE,
                                                        "participants": 2})
         for option in (stay["results"][0], act["results"][0]):
-            out = await call(client, "book_item", {"trip_id": trip_id,
-                                                   "quote_id": option["quote_id"]})
+            out = await book_confirmed(client, {"trip_id": trip_id,
+                                                "quote_id": option["quote_id"]})
             assert out["ok"] is True, out
             check = await call(client, "verify_receipt",
                                {"receipt_id": out["receipt"]["receipt_id"]})

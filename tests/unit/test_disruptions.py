@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 from sqlalchemy import func, select, text, update
 
+from twostep import confirm_and_book
 from receipts.config import IST
 from receipts.domain import booking, changes, disruptions, reset, search, trips
 from receipts.domain import receipts as rc
@@ -52,7 +53,7 @@ def daytime_flight(db, now):
 
 
 def book(db, now, trip_id, quote_id):
-    rid, _ = booking.book(db, trip_id=trip_id, quote_id=quote_id, now=now)
+    rid, _ = confirm_and_book(db, trip_id=trip_id, quote_id=quote_id, now=now)
     return db.get(Receipt, rid).booking_id
 
 

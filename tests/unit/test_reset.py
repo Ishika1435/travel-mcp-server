@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import func, select
 
+from twostep import confirm_and_book
 from receipts.domain import booking, changes, reset, search, trips
 from receipts.domain import receipts as rc
 from receipts.errors import DomainError
@@ -23,8 +24,8 @@ def trip_with_bookings(db, now):
     s = search.search_stays(db, city="GOI", check_in="2027-01-20", check_out="2027-01-23",
                             guests=2, max_price_per_night_rupees=None, min_rating=None,
                             sort_by="price", limit=1, now=now)["results"][0]
-    booking.book(db, trip_id=trip_id, quote_id=f["quote_id"], now=now)
-    booking.book(db, trip_id=trip_id, quote_id=s["quote_id"], now=now)
+    confirm_and_book(db, trip_id=trip_id, quote_id=f["quote_id"], now=now)
+    confirm_and_book(db, trip_id=trip_id, quote_id=s["quote_id"], now=now)
     return trip_id
 
 
@@ -76,7 +77,7 @@ def test_trip_works_after_reset(db, now):
     f = search.search_flights(db, origin="BOM", destination="GOI", date="2027-01-20",
                               passengers=2, max_price_rupees=None, sort_by="price", limit=1,
                               now=now)["results"][0]
-    rid, _ = booking.book(db, trip_id=a, quote_id=f["quote_id"], now=now)
+    rid, _ = confirm_and_book(db, trip_id=a, quote_id=f["quote_id"], now=now)
     assert db.get(Receipt, rid).seq == 2
     assert trips.summary(db, a)["receipt_chain"] == "intact"
 

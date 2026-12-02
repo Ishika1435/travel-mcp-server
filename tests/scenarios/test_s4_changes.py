@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from live_twostep import book_confirmed
 from mcp import Client
 
 DATE = "2027-03-16"
@@ -28,7 +29,7 @@ async def flight_options(client: Client) -> list[dict]:
 
 
 async def book(client: Client, trip_id: str, quote_id: str) -> dict:
-    out = await call(client, "book_item", {"trip_id": trip_id, "quote_id": quote_id})
+    out = await book_confirmed(client, {"trip_id": trip_id, "quote_id": quote_id})
     assert out["ok"], out
     return out
 

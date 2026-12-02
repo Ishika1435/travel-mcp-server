@@ -57,14 +57,22 @@ def test_warm_up_runs_searches_and_keeps_nothing(seeded):
         assert s.scalar(select(func.count()).select_from(Quote)) == before
 
 
-async def test_book_item_description_sets_intent_and_receipt_rules():
-    """D23: explicit intent to book, and always pass on the receipt."""
+async def test_book_item_description_sets_the_two_step_confirmation():
+    """D23 and D40: book only after the user's yes to the details and terms; pass on the receipt."""
     async with Client(mcp) as client:
-        d = {t.name: t for t in (await client.list_tools()).tools}["book_item"].description
-    assert "Only call this when the user has clearly asked to book" in d
-    assert "ask before booking" in d
-    assert "receipt_id and its receipt number" in d
-    assert "verify_receipt" in d
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+    d = tools["book_item"].description
+    assert "in two steps" in d and "It books nothing" in d
+    assert "awaiting_confirmation" in d and "confirmation_id" in d
+    assert "Never call step 2 without the user's yes" in d
+    assert "differs from what they asked" in d
+    assert "free_cancellation_until" in d and "regret window" in d
+    assert "receipt_id and its receipt number" in d and "verify_receipt" in d
+    assert "confirmation_id" in tools["book_item"].input_schema["properties"]
+    for name in ("search_flights", "search_stays", "search_activities"):
+        s = tools[name].description
+        assert "free_cancellation_until" in s and "refund_if_cancelled_now" in s, name
+        assert "after the user says yes" in s, name
 
 
 async def test_reset_wording_rules_out_a_system_wide_reset():

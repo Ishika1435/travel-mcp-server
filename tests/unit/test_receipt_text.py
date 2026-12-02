@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import delete, select, text
 from sqlalchemy.orm import Session
 
+from twostep import confirm_and_book
 from receipts.domain import booking, changes, reset, search, trips
 from receipts.domain import receipts as rc
 from receipts.domain.receipt_text import receipt_text
@@ -48,7 +49,7 @@ def test_create_trip_receipt(db, now):
 def test_book_receipt(db, now):
     trip_id, _ = new_trip(db, now)
     opt = flight_options(db, now)[0]
-    rid, _ = booking.book(db, trip_id=trip_id, quote_id=opt["quote_id"], now=now)
+    rid, _ = confirm_and_book(db, trip_id=trip_id, quote_id=opt["quote_id"], now=now)
     bk = db.get(Receipt, rid).booking_id
     t = receipt_text(db, rid)
     common(t, rid, 2, "Booking")
@@ -64,7 +65,7 @@ def test_book_receipt(db, now):
 def test_change_receipt(db, now):
     trip_id, _ = new_trip(db, now)
     opts = flight_options(db, now)
-    rid, _ = booking.book(db, trip_id=trip_id, quote_id=opts[0]["quote_id"], now=now)
+    rid, _ = confirm_and_book(db, trip_id=trip_id, quote_id=opts[0]["quote_id"], now=now)
     old = db.get(Receipt, rid).booking_id
     p = changes.preview(db, trip_id=trip_id, booking_id=old, action="change",
                         new_quote_id=opts[1]["quote_id"], now=now)
@@ -83,7 +84,7 @@ def test_change_receipt(db, now):
 def test_cancel_receipt_within_48_hours(db, now):
     trip_id, _ = new_trip(db, now)
     opt = flight_options(db, now)[0]
-    rid, _ = booking.book(db, trip_id=trip_id, quote_id=opt["quote_id"], now=now)
+    rid, _ = confirm_and_book(db, trip_id=trip_id, quote_id=opt["quote_id"], now=now)
     bk = db.get(Receipt, rid).booking_id
     late = db.get(Receipt, rid).payload["booking"]["item"]["starts_at"]
     from datetime import datetime
@@ -102,7 +103,7 @@ def test_cancel_receipt_within_48_hours(db, now):
 def test_reset_receipt_records_previous_chain(db, now):
     trip_id, _ = new_trip(db, now)
     opt = flight_options(db, now)[0]
-    booking.book(db, trip_id=trip_id, quote_id=opt["quote_id"], now=now)
+    confirm_and_book(db, trip_id=trip_id, quote_id=opt["quote_id"], now=now)
     last = db.scalar(select(Receipt).where(Receipt.trip_id == trip_id)
                      .order_by(Receipt.seq.desc()).limit(1))
     last_hash, last_seq = last.hash, last.seq
@@ -140,7 +141,7 @@ def test_previous_chain_is_covered_by_the_hash(db, now):
 def test_tampered_receipt_text_says_so(db, now):
     trip_id, _ = new_trip(db, now)
     opt = flight_options(db, now)[0]
-    rid, _ = booking.book(db, trip_id=trip_id, quote_id=opt["quote_id"], now=now)
+    rid, _ = confirm_and_book(db, trip_id=trip_id, quote_id=opt["quote_id"], now=now)
     db.execute(text("ALTER TABLE receipts DISABLE TRIGGER receipts_no_update"))
     db.execute(text("UPDATE receipts SET payload = jsonb_set(payload, "
                     "'{totals,net_paise}', '100') WHERE id = :id"), {"id": rid})
