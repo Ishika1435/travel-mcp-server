@@ -699,3 +699,92 @@ that follow from it are sample-data refunds for the demo. `find_repairs` says:
 - repair in the order given, and call it again after each repair
 - if `repairable` is false, explain the reasons and what could change
 - never suggest an option that isn't listed
+
+## D40 Regret protection: terms before booking, a confirmation step, a 60-minute regret window (2 Dec 2026)
+**Decision.**
+- **Terms everywhere a booking is decided.**
+  - Every search result carries `free_cancellation_until` and `refund_if_cancelled_now`,
+    assuming it is booked now.
+  - The full block (also `basis`, `regret_window`, `after_that`, `starts_within_48_hours`,
+    `policy`) is in the `book_item` confirmation step and reply, in each active item of
+    `get_trip_summary`, and in the book receipt.
+- **`book_item` is two steps for every booking.**
+  - Without a `confirmation_id` it books nothing. It returns `ok: true`,
+    `status: "awaiting_confirmation"`, `needs_confirmation: true`, the details, the full terms
+    and a single-use `confirmation_id`.
+  - The confirmation is bound to the quote, the trip and the trip version. It expires after
+    15 minutes, or when the quote does.
+  - Called again with the `confirmation_id`, `book_item` books.
+  - A repeat with the same `confirmation_id`, or for a quote the trip already holds, returns
+    the original receipt with `duplicate: true`.
+  - Any write to the trip makes open confirmations out of date. That is a plain error that
+    says to call step 1 again, so the descriptions say to confirm and book one item at a time.
+  - Confirmations reuse the `previews` table (`action = 'book'`, id `cf_...`).
+- **The book receipt records the confirmation in its hashed body.**
+  - `cancellation` holds the terms as booked.
+  - `confirmation` holds the `confirmation_id`, `confirmed: true`, `terms_shown_at`,
+    `confirmed_at` and `terms_shown`.
+- **Regret window, N = 60 minutes.**
+  - A booking made with `book_item` can be cancelled or changed within 60 minutes for a full
+    refund, as long as it hasn't started, even inside 48 hours.
+  - Order of rules: provider disruption, delay of 3 hours or more, and knock-on (D33) first;
+    then the regret window; then the 48-hour policy (D25).
+  - It is used only when it beats the policy. More than 48 hours out the policy already
+    refunds in full, so no regret refund is used up.
+  - A delay under 3 hours still gets the window.
+  - The refund basis says, for example, "20 minute(s) after booking, within the 60-minute
+    regret window: full refund (the 48-hour policy alone gives 50%)". The receipt states it.
+  - A preview that relies on the window expires when the window ends, so 60 means 60.
+- **Abuse limits.**
+  - Once per item per trip: an item already cancelled under the window on this trip gets no
+    window when it is booked again.
+  - At most 3 regret-window refunds per trip.
+  - Bookings made by `change_booking` get no new window. Otherwise changing every 59 minutes
+    would keep full flexibility forever.
+  - Step 1 states the window, or why it is not offered, before the user says yes.
+- **No new schema.**
+  - The window is derived from existing rows: the booking's creating receipt (`book` or
+    `change`), `bookings.created_at` (now set to the booking's own clock) and consumed
+    previews whose refund basis was the regret window.
+  - Rolling back to 0.5.0 is a plain revert.
+
+**Why.** Before D40 a user could book a flight leaving in 20 hours without ever being told that
+cancelling it costs 50%. The terms appeared only in `preview_change`, after the money had moved.
+A regret window turns an honest "oops" into a free undo, and the confirmation step makes stating
+the terms part of booking rather than something the assistant may or may not do.
+
+**What this does and does not prove.** The server proves that the details and terms were
+returned with a `confirmation_id` before booking, and that `book_item` was then called with
+it. It does **not** prove that the user saw them or said yes. Only the assistant talks to the
+user. The receipt says this in plain words (`what_this_proves`).
+
+**Known limit: the abuse limits are per trip.** There is no identity, because SEED forbids a
+login. Someone can open new trips to get new windows, or book and cancel to hold a scarce
+seat for up to an hour at a time. `create_trip` is rate-limited per address, but only at a high
+ceiling (D6). We accept this for sample data. A real deployment would tie the limits to an
+account.
+
+**Consequence.**
+- Every booking is two calls, and every booking test and scenario was updated for that.
+- CI now has a job `scenarios-local` that starts the commit's own server in the runner and
+  runs every scenario before anything is deployed. The deployed-URL job runs only when a URL is
+  given.
+- New tests are in `tests/unit/test_regret.py`. They cover:
+  - terms in search
+  - step 1 writing nothing
+  - the receipt recording the terms shown and the confirmation
+  - single use and binding to quote, trip and version
+  - expiry
+  - the 59- and 61-minute boundaries
+  - items that have started
+  - the policy winning more than 48 hours out
+  - bookings made by a change
+  - once per item
+  - 3 per trip
+  - disruption precedence
+  - a short delay
+  - the summary
+- A race test sends one `confirmation_id` five times at once: one booking and four
+  duplicates.
+- The live scenario `tests/scenarios/test_d40_regret.py` books tomorrow's flight through both
+  steps, cancels inside the window for a full refund, verifies every receipt and resets.

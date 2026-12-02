@@ -10,7 +10,7 @@ hash-chained to the trip's earlier receipts, and checkable with `verify_receipt`
 - **Health check:** `https://receipts-mcp.onrender.com/health`
 - **Receipt pages:** `https://receipts-mcp.onrender.com/receipt/<receipt_id>` (plain text,
   read-only)
-- **Version:** 0.5.0
+- **Version:** 0.6.0
 
 All inventory is **sample data**: synthetic flights, stays and activities for 10 Indian cities,
 1 Dec 2026 to 31 Mar 2027, with prices in rupees and times in IST. No real bookings or payments
@@ -30,8 +30,8 @@ Inspector). Nothing else is needed. Then ask, for example:
 
 | Step | Tools |
 |---|---|
-| Plan | `create_trip` (budget, travellers) then `search_flights`, `search_stays`, `search_activities`. Each result has a `quote_id` that holds its price for 15 minutes. |
-| Book | `book_item(trip_id, quote_id)`, only when the user clearly asks. Safe to retry. |
+| Plan | `create_trip` (budget, travellers) then `search_flights`, `search_stays`, `search_activities`. Each result has a `quote_id` that holds its price for 15 minutes, and its cancellation terms (`free_cancellation_until`, `refund_if_cancelled_now`). |
+| Book | Two steps (D40). `book_item(trip_id, quote_id)` books nothing: it returns the details, the cancellation terms and a `confirmation_id`. After the user says yes, `book_item(trip_id, quote_id, confirmation_id)` books. Safe to retry. |
 | Change or cancel | `preview_change` (a dry run showing the refund and net amount) then `change_booking` or `cancel_booking` with the `preview_id`, after a clear yes. |
 | Break | `break_my_trip(trip_id, booking_id, kind)`: a **demo tool** that simulates a provider disruption on one booking of this trip only. |
 | Repair | `find_repairs(trip_id)` lists what is broken or at risk, in repair order, with real options and their cost. Each repair is applied through `preview_change` and then `change_booking` or `cancel_booking`. |
@@ -81,6 +81,27 @@ Inspector). Nothing else is needed. Then ask, for example:
 - **A disruption closes only through an approved repair.** A short delay with nothing at risk
   stays open as "no action needed" and blocks nothing.
 
+## Regret protection (D40)
+
+- **Terms before booking.** Search results show `free_cancellation_until` and
+  `refund_if_cancelled_now`. The `book_item` confirmation step, the booking reply,
+  `get_trip_summary` and the book receipt show the full terms: basis, regret window and what
+  happens after.
+- **Every booking is confirmed.** The first `book_item` call returns
+  `status: "awaiting_confirmation"` and a single-use `confirmation_id`. The confirmation is
+  bound to the quote and the trip version, and expires in 15 minutes. Only the second call,
+  with that id, books.
+- **The receipt records the confirmation.** The book receipt hashes the terms as booked, the
+  terms shown, when they were shown and that the booking was confirmed. This proves the terms
+  were returned before booking, not that the user said yes: only the assistant talks to the
+  user.
+- **The 60-minute regret window.** You get a full refund if you cancel or change within 60
+  minutes of booking, before it starts, even inside 48 hours. It is used only when it beats
+  the 48-hour policy. Limits: once per item per trip, at most 3 per trip, and none for
+  bookings made by `change_booking`.
+- **Known limit.** With no login (a SEED rule), the limits are per trip. A new trip gets new
+  windows.
+
 ## Run it
 
 Requires Python 3.13 and PostgreSQL 16.
@@ -101,15 +122,20 @@ tool.
 ## Tests
 
 - **Unit tests** run on a real Postgres in GitHub Actions on every push (`pytest tests/unit`):
-  220 tests, including:
+  239 tests, including:
   - receipt chains and tamper checks
   - capacity races (8 trips for the last seat)
   - stale and duplicate approvals
   - two repairs of the same disruption racing (one applies, the other comes back stale)
   - `break_my_trip` racing an open preview
-- **Scenario tests** run against the deployed URL on throwaway trips that reset themselves:
-  `gh workflow run ci.yml -f mcp_url=https://receipts-mcp.onrender.com/mcp`. There are 26,
-  covering S1 to S5.
+  - one `confirmation_id` sent five times at once (one booking)
+  - the regret window: 59 and 61 minutes, items that have started, once per item, 3 per trip
+- **Scenario tests** (27, covering S1 to S5 and D40) run on throwaway trips that reset
+  themselves.
+  - On every CI run, the job `scenarios-local` runs them against the commit's own server,
+    started inside the runner, before anything is deployed.
+  - Against the deployed URL:
+    `gh workflow run ci.yml -f mcp_url=https://receipts-mcp.onrender.com/mcp`.
 
 The unit-test fixture drops the schema of the database in `DATABASE_URL`. Never point it at a
 real database; it refuses Render URLs.
@@ -140,4 +166,4 @@ real database; it refuses Render URLs.
 - `src/receipts/migrations/` holds the Alembic migrations; `seed.py` holds the deterministic
   sample data.
 - `docs/PLAN.md` is the plan. `docs/DECISIONS.md` records every decision with its reason
-  (D0 to D39).
+  (D0 to D40).
