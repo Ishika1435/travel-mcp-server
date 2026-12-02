@@ -235,7 +235,10 @@ def _in_session(fn: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
         "Arguments: budget_rupees (total for the whole trip, in rupees), travellers (1-9), "
         "optional home_city, optional label (a short name such as 'Goa New Year') and optional "
         "preferences (free text such as 'vegetarian, no early flights'). Returns the trip_id, "
-        "which is the only key to this trip: keep it and pass it to every later call. Also "
+        "which is the only key to this trip: keep it and pass it to every later call. Show "
+        "the user the FULL trip_id and tell them it is the key to resume this trip in any "
+        "chat; receipts show only a shortened id, so this is the one place it appears in "
+        "full. Also "
         "returns receipt #1 of the trip's receipt chain. Next: search, then book_item(trip_id, "
         "quote_id). Invalid input returns ok: false with a plain reason."
     ),
@@ -274,9 +277,12 @@ def create_trip(
             "receipt": {"receipt_id": r.id, "seq": r.seq, "hash": r.hash,
                         "read_back": "Re-read from the database after commit."},
             "receipt_text": receipt_text(s, r.id),
-            "next_step": ("Save the trip_id. Show receipt_text to the user as the receipt. "
-                          "Search with search_flights, search_stays or search_activities, then "
-                          "book with book_item(trip_id, quote_id)."),
+            "next_step": (f"Show the user the full trip_id, {r.trip_id}, and tell them it is "
+                          "the key to resume this trip in any chat, so they should keep it "
+                          "private and save it. Receipts show only a shortened id, so this is "
+                          "the one place it appears in full. Then show receipt_text to the "
+                          "user as the receipt. Search with search_flights, search_stays or "
+                          "search_activities, then book with book_item(trip_id, quote_id)."),
             "changed": "Created the trip.",
             "trip_total": tot.display()["trip_total"],
             "remaining_budget": tot.display()["remaining_budget"],
@@ -414,7 +420,8 @@ def preview_change(
         "of date. Always show receipt_text to the user as the receipt, tell them the receipt_id, "
         "its receipt number and the net amount, and offer verify_receipt. Fails with ok: false and a plain reason."
     ),
-    annotations=WRITE,
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True,
+                                openWorldHint=False),  # C17: it replaces a booking and moves money
 )
 @safe_tool
 def change_booking(

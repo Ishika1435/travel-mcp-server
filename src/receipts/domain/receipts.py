@@ -142,7 +142,8 @@ def _get(session: Session, receipt_id: str) -> Receipt:
     if r is None:
         raise DomainError(
             f"I can't find receipt '{receipt_id}'. Receipt ids look like rc_ followed by 16 "
-            "characters and come back from create_trip and book_item.",
+            "characters and come back from every write (create_trip, book_item, "
+            "change_booking, cancel_booking, break_my_trip, reset_demo_data).",
             ["Check the receipt_id was copied exactly",
              "Call get_ledger(trip_id) to list every receipt for the trip"],
         )

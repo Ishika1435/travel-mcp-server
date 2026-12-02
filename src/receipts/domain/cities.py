@@ -21,7 +21,7 @@ class CityInfo:
 
 
 CITIES: tuple[CityInfo, ...] = (
-    CityInfo("DEL", "Delhi", "Delhi", 28.5562, 77.1000, True, ("new delhi", "ncr")),
+    CityInfo("DEL", "Delhi", "Delhi", 28.5562, 77.1000, True, ("new delhi", "ncr", "dilli")),
     CityInfo("BOM", "Mumbai", "Maharashtra", 19.0896, 72.8656, True, ("bombay",)),
     CityInfo("BLR", "Bengaluru", "Karnataka", 13.1986, 77.7066, True, ("bangalore",)),
     CityInfo("MAA", "Chennai", "Tamil Nadu", 12.9941, 80.1709, True, ("madras",)),
@@ -63,8 +63,9 @@ def resolve_city(raw: str, role: str = "city") -> CityInfo:
         if close
         else "Ask the user to pick one of the listed cities"
     )
+    guess = f" Did you mean {_LOOKUP[close[0]].name}?" if close else ""
     raise DomainError(
-        f"I don't have {role} '{raw.strip()}' in the sample data. "
+        f"I don't have {role} '{raw.strip()}' in the sample data.{guess} "
         f"It covers 10 Indian cities: {city_list()}.",
         [first, "Pick the nearest listed city and search again"],
     )
