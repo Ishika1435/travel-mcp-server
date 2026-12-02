@@ -10,7 +10,7 @@ hash-chained to the trip's earlier receipts, and checkable with `verify_receipt`
 - **Health check:** `https://receipts-mcp.onrender.com/health`
 - **Receipt pages:** `https://receipts-mcp.onrender.com/receipt/<receipt_id>` (plain text,
   read-only)
-- **Version:** 0.6.1
+- **Version:** 0.6.2
 
 All inventory is **sample data**: synthetic flights, stays and activities for 10 Indian cities,
 1 Dec 2026 to 31 Mar 2027, with prices in rupees and times in IST. No real bookings or payments
@@ -54,6 +54,8 @@ Inspector). Nothing else is needed. Then ask, for example:
 - **Readable receipts.** Every write reply includes `receipt_text` and a `page` link. The text
   is rebuilt from the database on every read and starts with a warning if the receipt no longer
   checks out.
+- **Shareable receipts.** A receipt, its page and `verify_receipt` show the trip id shortened
+  (`trp_xxxx…xxxx`), so sharing a receipt never gives access to the trip (D41).
 
 ## Break and repair (S5)
 
@@ -124,7 +126,7 @@ tool.
 ## Tests
 
 - **Unit tests** run on a real Postgres in GitHub Actions on every push (`pytest tests/unit`):
-  245 tests, including:
+  259 tests, including:
   - receipt chains and tamper checks
   - capacity races (8 trips for the last seat)
   - stale and duplicate approvals
@@ -132,7 +134,7 @@ tool.
   - `break_my_trip` racing an open preview
   - one `confirmation_id` sent five times at once (one booking)
   - the regret window: 59 and 61 minutes, items that have started, once per item, 3 per trip
-- **Scenario tests** (27, covering S1 to S5 and D40) run on throwaway trips that reset
+- **Scenario tests** (31, covering S1 to S5, D40 and the audit fixes) run on throwaway trips that reset
   themselves.
   - On every CI run, the job `scenarios-local` runs them against the commit's own server,
     started inside the runner, before anything is deployed.
@@ -168,4 +170,4 @@ real database; it refuses Render URLs.
 - `src/receipts/migrations/` holds the Alembic migrations; `seed.py` holds the deterministic
   sample data.
 - `docs/PLAN.md` is the plan. `docs/DECISIONS.md` records every decision with its reason
-  (D0 to D40).
+  (D0 to D41).

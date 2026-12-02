@@ -815,3 +815,37 @@ account.
   - the clock alone not invalidating one
 
   The live D40 scenario confirms a flight and a hotel together and books both.
+
+## D41 Pre-demo audit fixes, batch 1 (2 Dec 2026, v0.6.2)
+**Decision.**
+- **A1: a receipt never gives away its trip.** A trip id is the only key to a trip, and
+  receipt links are meant to be shared.
+  - Receipt text, the public `/receipt/<id>` page and `get_receipt` show the trip id
+    shortened as `trp_xxxx…xxxx` (8 of 26 characters).
+  - `verify_receipt` returns `trip` (shortened) instead of `trip_id`.
+  - Hashed payloads are unchanged, so every earlier receipt still verifies.
+- **B9: started items.** A quote lives 15 minutes, so an item can start between search and
+  booking. Step 1 and step 2 of `book_item`, and `preview_change` (for the new option), now
+  refuse anything that has already started.
+- **B9: traveller count.** Step 1 adds `traveller_warning` when a quote's passengers, guests
+  or participants differ from the trip's travellers. It warns rather than blocks, because
+  the user may be booking for part of the group.
+- **B7: bad arguments.** Wrong types, `null` and missing arguments return the usual
+  `ok: false`, `error`, `alternatives`, naming the argument, what it should be and its
+  description. Previously they returned the SDK's raw validation text. `ReceiptsServer`
+  overrides `call_tool` for this.
+- **A3: no idle streams.** `GET /mcp` returns 405 with `Allow: POST`. The server is
+  stateless (D11) and never pushes messages, and a GET stream stayed open forever. The spec
+  allows 405, and the official client still connects.
+- **A3: Origin.** It is still not checked, by design. The endpoint is public with no login,
+  so a page in a browser can do nothing that a direct call can't.
+- **A4: the database.** `ipAllowList: []` goes into `render.yaml` only after the dashboard
+  checks. The live service connects over the internal URL.
+
+**Why.** These are the FAIL items from the pre-demo audit.
+
+**Consequence.**
+- Tests: `tests/unit/test_audit_fixes.py`, one unit test per audit case, and the live
+  scenario `tests/scenarios/test_audit_batch1.py`.
+- Batch 2 is B12, B13, C17 and B8. C14 (reading the client address from
+  `X-Forwarded-For`) is skipped: low risk, recorded here.
