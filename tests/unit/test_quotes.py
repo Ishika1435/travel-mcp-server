@@ -28,8 +28,10 @@ def test_valid_until_expiry(db, now):
 
 def test_expired_quote_same_price(db, now):
     r = _one_quote(db, now)
+    # B12: a quote holds up to and including its expiry time, and not a second longer.
+    quotes.get_valid_quote(db, r["quote_id"], now + timedelta(minutes=15))
     with pytest.raises(DomainError) as e:
-        quotes.get_valid_quote(db, r["quote_id"], now + timedelta(minutes=15))
+        quotes.get_valid_quote(db, r["quote_id"], now + timedelta(minutes=15, seconds=1))
     assert "expired at 30 Nov 2026, 10:15 IST" in e.value.message
     assert "hasn't changed" in e.value.message
     assert "search again" in e.value.alternatives[0]
