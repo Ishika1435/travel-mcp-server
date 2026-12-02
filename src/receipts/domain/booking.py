@@ -43,7 +43,17 @@ def _id(prefix: str) -> str:
 def _busy() -> DomainError:
     return DomainError(
         "The server is busy finishing another change to this trip. Nothing was booked.",
-        ["Wait a moment and call book_item again with the same quote_id (it is safe to retry)",
+        ["Wait a moment and call book_item again with the same quote_id and confirmation_id "
+         "(it is safe to retry: it never books twice)",
+         "Call get_trip_summary to see the trip as it is now"],
+    )
+
+
+def busy_approving(tool: str) -> DomainError:
+    return DomainError(
+        "The server is busy finishing another change to this trip. Nothing was changed.",
+        [f"Wait a moment and call {tool} again with the same preview_id (it is safe to retry: "
+         "it never applies twice)",
          "Call get_trip_summary to see the trip as it is now"],
     )
 
@@ -174,7 +184,7 @@ def _check_confirmation(c: Preview, quote: Quote, terms: dict[str, Any], quote_i
                         now: datetime) -> None:
     """A confirmation is bound to its trip, its quote and the price and terms shown. It is
     not bound to the trip version: several can be open at once (D40)."""
-    if c.expires_at <= now:
+    if c.expires_at < now:  # usable up to and including its expiry time (B12)
         raise DomainError(f"Confirmation {c.id} expired at {ist(c.expires_at)}. Nothing was "
                           "booked.", _refresh(quote_id))
     shown_price = int(c.payload.get("price_paise", c.net_paise))

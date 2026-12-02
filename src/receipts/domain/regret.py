@@ -99,7 +99,7 @@ def apply(session: Session, booking: Booking, item: TripItem, now: datetime, ref
     if basis["type"] != "policy" or refund.percent >= 100 or now >= item.starts_at:
         return refund, basis
     w = for_booking(session, booking)
-    if w.until is None or now >= w.until or _left(session, booking.trip_id) == 0:
+    if w.until is None or now > w.until or _left(session, booking.trip_id) == 0:  # inclusive
         return refund, basis
     total = int(booking.total_paise)
     minutes = max(0, int((now - booking.created_at).total_seconds() // 60))
@@ -136,7 +136,7 @@ def booking_terms(session: Session, booking: Booking, item: TripItem,
     until = w.until if left > 0 else None
     note = w.note
     if w.until is not None:
-        note += (" The window has ended." if now >= w.until else
+        note += (" The window has ended." if now > w.until else
                  f" {left} of {REGRET_MAX_PER_TRIP} regret-window refunds left on this trip.")
     out = full_terms(int(booking.total_paise), item.starts_at, now, regret_until=until,
                      regret_note=note, refund=refund,

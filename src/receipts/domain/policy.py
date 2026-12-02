@@ -46,11 +46,15 @@ def regret_refund(total_paise: int, booked_at: datetime, now: datetime) -> Refun
 
 
 def free_until(starts_at: datetime, now: datetime, regret_until: datetime | None) -> datetime | None:
-    """The last moment a cancellation is refunded in full, or None if that has passed."""
+    """The last moment a cancellation is refunded in full, or None if that has passed.
+    Inclusive (B12): cancelling at exactly this time still gets the full refund. Nothing is
+    refunded once the item has started."""
+    if now >= starts_at:
+        return None
     best = starts_at - FREE_BAND
     if regret_until is not None:
         best = max(best, min(regret_until, starts_at))
-    return best if best > now else None
+    return best if best >= now else None
 
 
 def _refund_now(refund: Refund) -> str:

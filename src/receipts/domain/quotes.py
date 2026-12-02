@@ -78,7 +78,7 @@ def get_valid_quote(session: Session, quote_id: str, now: datetime) -> Quote:
             ["Run the search again to get a fresh quote_id",
              "Check the quote_id was copied exactly"],
         )
-    if q.expires_at <= now:
+    if q.expires_at < now:  # a quote holds up to and including its expiry time (B12)
         now_price = current_price_paise(session, q)
         change = (
             "The price hasn't changed."

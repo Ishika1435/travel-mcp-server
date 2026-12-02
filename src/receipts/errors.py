@@ -66,6 +66,17 @@ def plain_validation_error(tool_name: str, schema: dict[str, Any],
     )
 
 
+# B13: if the database dropped mid-commit, the server can't know whether a write was saved,
+# so it doesn't claim "nothing was changed". Every write is safe to repeat with the same id.
+UNEXPECTED = ("Something went wrong on our side while doing that. If it was a booking, change, "
+              "cancellation or reset, it may or may not have been saved.")
+UNEXPECTED_NEXT = [
+    "Call get_trip_summary to see the trip as it is now before trying again",
+    "Repeating book_item with the same confirmation_id, or change_booking or cancel_booking "
+    "with the same preview_id, is safe: it never charges or refunds twice",
+]
+
+
 def safe_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Wrap a tool so it always returns a result instead of raising."""
 
@@ -79,10 +90,7 @@ def safe_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
                 return error_result(e.message, e.alternatives)
             except Exception:
                 log.exception("unexpected error in tool %s", fn.__name__)
-                return error_result(
-                    "Something went wrong on our side while doing that. Nothing was changed.",
-                    ["Try the same call again", "Call get_trip_summary to see the current state"],
-                )
+                return error_result(UNEXPECTED, UNEXPECTED_NEXT)
 
         return async_wrapper
 
@@ -94,9 +102,6 @@ def safe_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
             return error_result(e.message, e.alternatives)
         except Exception:
             log.exception("unexpected error in tool %s", fn.__name__)
-            return error_result(
-                "Something went wrong on our side while doing that. Nothing was changed.",
-                ["Try the same call again", "Call get_trip_summary to see the current state"],
-            )
+            return error_result(UNEXPECTED, UNEXPECTED_NEXT)
 
     return wrapper

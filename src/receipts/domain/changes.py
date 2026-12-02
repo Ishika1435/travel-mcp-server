@@ -19,7 +19,7 @@ from receipts.domain import capacity, disruptions, itinerary, trips
 from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain.booking import (
-    _busy, _id, _label, _receipt_text, _sold_out, booking_view, describe, receipt_line,
+    busy_approving, _id, _label, _receipt_text, _sold_out, booking_view, describe, receipt_line,
     receipt_view, started_error, write_next_step,
 )
 from receipts.domain.formatting import check_choice, inr, ist
@@ -207,7 +207,8 @@ def approve(session: Session, *, trip_id: str, preview_id: str | None, action: s
                             action=action, now=now)
     except OperationalError as e:
         if getattr(e.orig, "sqlstate", None) in ("55P03", "57014"):
-            raise _busy() from None
+            raise busy_approving("change_booking" if action == "change"
+                                 else "cancel_booking") from None
         raise
 
 
@@ -247,7 +248,7 @@ def _approve(session: Session, *, trip_id: str, preview_id: str, action: str,
             ["Run preview_change again to see the current amounts",
              "Show the user the new preview before approving"],
         )
-    if p.expires_at <= now:
+    if p.expires_at < now:  # usable up to and including its expiry time (B12)
         raise DomainError(f"This preview expired at {ist(p.expires_at)}. Nothing was changed.",
                           ["Run preview_change again (and search again if it was a change)",
                            "Show the user the new preview before approving"])
