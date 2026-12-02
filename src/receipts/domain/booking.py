@@ -88,6 +88,11 @@ def _checks(session: Session, trip: Trip, quote_id: str,
         select(QuoteLine).where(QuoteLine.quote_id == quote.id).order_by(QuoteLine.inventory_id)
     ).all()
     inv_ids = [l.inventory_id for l in lines]
+    first = session.execute(select(Inventory.title, Inventory.starts_at)
+                            .where(Inventory.id.in_(inv_ids))
+                            .order_by(Inventory.starts_at).limit(1)).one()
+    if first.starts_at <= now:
+        raise started_error(first.title, first.starts_at, quote.kind, "booked")
 
     clash = session.execute(
         select(Booking.id, Inventory.title, Inventory.starts_at)
@@ -114,6 +119,14 @@ def _checks(session: Session, trip: Trip, quote_id: str,
              "Start another trip with create_trip"],
         )
     return quote, list(lines), inv_ids
+
+
+def started_error(title: str, starts_at: datetime, kind: str, verb: str) -> DomainError:
+    return DomainError(
+        f"{title} has already started (at {ist(starts_at)}), so it can't be {verb}. Nothing "
+        "was booked or changed.",
+        [f"Run {SEARCH_TOOL[kind]} again: it only lists options that haven't started",
+         "Ask the user whether a later time or date works"])
 
 
 def _inv(session: Session, inv_ids: list[str]) -> list[Any]:
@@ -247,6 +260,23 @@ def _book(session: Session, *, trip_id: str, quote_id: str, confirmation_id: str
     return receipt_id, False
 
 
+PEOPLE = {"flight": ("passengers", "passenger(s)"), "stay": ("guests", "guest(s)"),
+          "activity": ("participants", "participant(s)")}
+
+
+def traveller_mismatch(trip: Trip, quote: Quote) -> str | None:
+    """B9: a quote searched for a different number of people than the trip has. A warning,
+    not a block: the user may be booking for part of the group."""
+    travellers = (trip.preferences or {}).get("travellers")
+    arg, noun = PEOPLE[quote.kind]
+    people = (quote.params or {}).get(arg)
+    if not travellers or not people or int(people) == int(travellers):
+        return None
+    return (f"This option is for {people} {noun}, but the trip is for {travellers} "
+            f"traveller(s). Ask the user which is right before they say yes; if it should be "
+            f"{travellers}, run {SEARCH_TOOL[quote.kind]} again with {arg}={travellers}.")
+
+
 PROOF = ("The server returned these details and terms with this confirmation_id before "
          "booking, and book_item was then called with it. This proves the terms were returned "
          "before booking, not that the user said yes.")
@@ -315,10 +345,14 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
     if remaining_after < 0:
         out["budget_warning"] = (f"Booking this takes the trip {inr(-remaining_after)} over "
                                  "budget. Tell the user before they say yes.")
+    mismatch = traveller_mismatch(trip, quote)
+    if mismatch:
+        out["traveller_warning"] = mismatch
     out["next_step"] = (
         "Show the user these details (what, when, price, and anything that differs from what "
         "they asked) and the cancellation terms (free_cancellation_until, "
-        "refund_if_cancelled_now, regret_window), and ask for a clear yes. Only after they say "
+        "refund_if_cancelled_now, regret_window), and any traveller_warning or "
+        "budget_warning, and ask for a clear yes. Only after they say "
         f"yes, call book_item(trip_id, quote_id='{quote.id}', confirmation_id='{cid}') before "
         f"{ist(expires)}. If they say no, do nothing; it expires by itself. Several "
         "confirmations can be open at once (for example a flight and a hotel the user agreed "

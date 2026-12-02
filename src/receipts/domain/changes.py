@@ -20,7 +20,7 @@ from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain.booking import (
     _busy, _id, _label, _receipt_text, _sold_out, booking_view, describe, receipt_line,
-    receipt_view, write_next_step,
+    receipt_view, started_error, write_next_step,
 )
 from receipts.domain.formatting import check_choice, inr, ist
 from receipts.domain.ledger import totals
@@ -121,6 +121,9 @@ def preview(session: Session, *, trip_id: str, booking_id: str, action: str,
                                "Call get_trip_summary to see the existing booking"])
         inv = session.execute(select(Inventory.title, Inventory.starts_at, Inventory.ends_at)
                               .where(Inventory.id.in_([l.inventory_id for l in new_lines]))).all()
+        first = min(inv, key=lambda i: i.starts_at)
+        if first.starts_at <= now:  # B9
+            raise started_error(first.title, first.starts_at, q.kind, "the new booking")
         charge = int(q.price_paise)
         new_info = {
             "quote_id": q.id,
