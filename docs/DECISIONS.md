@@ -849,3 +849,47 @@ account.
   scenario `tests/scenarios/test_audit_batch1.py`.
 - Batch 2 is B12, B13, C17 and B8. C14 (reading the client address from
   `X-Forwarded-For`) is skipped: low risk, recorded here.
+
+## D42 Pre-demo audit fixes, batch 2 (2 Dec 2026, v0.6.3)
+**Decision.**
+- **B12: "until X" includes X.**
+  - `free_cancellation_until` is the last moment of free cancellation. Cancelling at exactly
+    that time is refunded in full: at exactly 48 hours before the start, and at exactly 60:00
+    after booking.
+  - Previews, confirmations and quotes are usable at exactly their stated expiry time and
+    expire one second later. Before, a quote was already dead at its expiry time, which
+    contradicted "valid until".
+  - Nothing is refunded once an item has started.
+- **B13: busy and unknown outcomes.**
+  - While another write holds the trip (lock timeout 2 s, statement timeout 3 s), every
+    write says "busy, nothing was booked or changed" and names its own safe retry:
+    - `book_item` with the same `quote_id` and `confirmation_id`
+    - `change_booking` or `cancel_booking` with the same `preview_id`
+
+    Before, change and cancel wrongly said to call `book_item`.
+  - An unexpected error, such as the connection dropping during commit, no longer claims
+    "nothing was changed". It says the write may or may not have been saved, to check
+    `get_trip_summary`, and that retrying with the same id never charges or refunds twice.
+- **C17: annotations and wording.**
+  - `change_booking` is marked destructive, because it replaces a booking and moves money.
+  - The unknown-receipt message says receipt ids come back from every write.
+- **B8: typos.** The error sentence itself says "Did you mean Mumbai?" (the suggestion used
+  to sit only in `alternatives`). "Dilli" is an alias for Delhi.
+- **create_trip: the full trip id.** Its description and `next_step` tell the assistant to
+  show the user the FULL `trip_id` and say it is the key to resume the trip in any chat.
+  Receipts show only a shortened id (D41), so this is the one place it appears in full.
+- **The reseed CLI is tested.** On CI Postgres the test checks:
+  - without `--yes` it deletes nothing
+  - with `--yes` it removes every trip, booking, receipt and quote
+  - it restores the 10 cities and the full inventory at full capacity
+  - the next start skips reseeding
+  - a fresh two-step booking works and verifies
+
+**Why.** These are the remaining audit items. C14 (reading the client address from
+`X-Forwarded-For`) stays skipped as low risk.
+
+**Consequence.**
+- Tests: `tests/unit/test_audit_batch2.py`, `tests/unit/test_reseed.py`, and the live
+  scenario `tests/scenarios/test_audit_batch2.py`.
+- B12's boundaries and B13's locking need a controlled clock and database, so they are unit
+  tests only.
