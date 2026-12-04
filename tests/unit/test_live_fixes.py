@@ -80,7 +80,7 @@ def test_landing_after_midnight_keeps_the_stay_and_says_late_check_in(db, now):
     stay_label = item_of(db, sid).label
     note = out["notes"][0]
     assert stay_label in note and "late check-in" in note
-    assert "night of 15 Jan 2027 is still needed" in note
+    assert "night of Fri 15 Jan 2027 is still needed" in note
     assert out["open_disruptions"][0]["notes"] == [note]
     assert "late check-in" in out["next_step"]
 
