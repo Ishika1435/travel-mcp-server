@@ -3,7 +3,9 @@
 relink() recomputes depends_on for every active item after each write, so the tree is
 right whatever order things were booked in:
   flight   -> root
-  stay     -> latest flight arriving in its city on the check-in day or the day before
+  stay     -> latest flight arriving in its city on the check-in day or the day before, or
+              after midnight up to 06:00 the morning after (a late arrival still needs
+              that night's room)
   activity -> the stay in its city covering its start, else a flight arriving that city
               earlier the same day
 descendants() walks the tree with a recursive CTE, for previews now and repair in S5.
@@ -11,7 +13,7 @@ descendants() walks the tree with a recursive CTE, for previews now and repair i
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
 
 from sqlalchemy import literal, select
 from sqlalchemy.orm import Session, aliased
@@ -26,15 +28,38 @@ def _day(dt):
     return dt.astimezone(IST).date()
 
 
+LATE_ARRIVAL_BY = time(6, 0)  # IST: landing up to this time still needs the night before
+
+
+def is_late_arrival(lands_at: datetime, check_in_at: datetime) -> bool:
+    """Lands after midnight, by 06:00, the morning after the check-in day."""
+    local = lands_at.astimezone(IST)
+    return (local.date() == _day(check_in_at) + timedelta(days=1)
+            and local.time() <= LATE_ARRIVAL_BY)
+
+
+def lands_for_stay(lands_at: datetime, check_in_at: datetime) -> bool:
+    """Whether a flight landing then gets the traveller to the stay's first night."""
+    ci = _day(check_in_at)
+    return (_day(lands_at) in (ci, ci - timedelta(days=1))
+            or is_late_arrival(lands_at, check_in_at))
+
+
+def first_night(lands_at: datetime) -> date:
+    """The first night someone landing then needs a room for: landing by 06:00 needs the
+    night before."""
+    local = lands_at.astimezone(IST)
+    if local.time() <= LATE_ARRIVAL_BY:
+        return local.date() - timedelta(days=1)
+    return local.date()
+
+
 def _parent(item: TripItem, items: list[TripItem]) -> str | None:
     if item.kind == "flight":
         return None
     flights = [f for f in items if f.kind == "flight" and f.city_code == item.city_code]
     if item.kind == "stay":
-        check_in = _day(item.starts_at)
-        ok = [f for f in flights
-              if _day(f.ends_at) in (check_in, check_in - timedelta(days=1))
-              and f.ends_at <= item.starts_at + timedelta(hours=12)]
+        ok = [f for f in flights if lands_for_stay(f.ends_at, item.starts_at)]
         return max(ok, key=lambda f: (f.ends_at, f.id)).id if ok else None
     # activity
     stays = [s for s in items if s.kind == "stay" and s.city_code == item.city_code

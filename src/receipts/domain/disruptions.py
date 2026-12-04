@@ -26,7 +26,10 @@ from receipts.domain import itinerary, trips
 from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain.cities import BY_CODE
-from receipts.domain.formatting import check_choice, check_count, day_label, inr, ist
+from receipts.domain.formatting import (
+    check_choice, check_count, day_label, inr, ist, ist_time,
+)
+from receipts.domain.itinerary import first_night, is_late_arrival, lands_for_stay
 from receipts.domain.inventory import Offer, SyntheticProvider
 from receipts.domain.ledger import Totals, totals
 from receipts.domain.policy import Refund, refund_for
@@ -94,6 +97,7 @@ class Assessment:
     root_state: str  # broken | delayed | resolved
     watch_ids: list[str]
     at_risk: list[Risk] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
     @property
     def needs_action(self) -> bool:
@@ -149,7 +153,7 @@ def _stay_risk(stay: View, root: View, views: dict[str, View]) -> str | None:
     ci = _day(stay.starts_at)
     city = BY_CODE[stay.item.city_code].name
     ok = [f for f in _flights_into(views, stay.item.city_code)
-          if ci - timedelta(days=1) <= _day(f.ends_at) <= ci]
+          if lands_for_stay(f.ends_at, stay.starts_at)]
     if ok:
         return None
     if root.item.kind == "flight" and root.item.city_code == stay.item.city_code:
@@ -159,10 +163,26 @@ def _stay_risk(stay: View, root: View, views: dict[str, View]) -> str | None:
         if root.state == "gone":
             return (f"Its flight ({root.item.label}) was cancelled, and nothing else on this trip "
                     f"reaches {city} by {day_label(ci)}.")
-        when = "after" if _day(root.ends_at) > ci else "more than a day before"
-        return (f"Its flight now lands {ist(root.ends_at)}, {when} the check-in day "
-                f"({day_label(ci)}).")
+        if _day(root.ends_at) > ci:
+            return (f"Its flight now lands {ist(root.ends_at)}, after the check-in day "
+                    f"({day_label(ci)}) and later than 06:00 IST the next morning, so the "
+                    "first night is no longer used.")
+        return (f"Its flight now lands {ist(root.ends_at)}, more than a day before the "
+                f"check-in day ({day_label(ci)}).")
     return f"No flight on this trip reaches {city} on {day_label(ci)} or the day before."
+
+
+def _late_check_in(stay: View, views: dict[str, View]) -> str | None:
+    """A plain note when the only flight that gets the traveller to this stay lands after
+    midnight: the room for the check-in night is still needed, nothing needs changing."""
+    serving = [f for f in _flights_into(views, stay.item.city_code)
+               if lands_for_stay(f.ends_at, stay.starts_at)]
+    if not serving or not all(is_late_arrival(f.ends_at, stay.starts_at) for f in serving):
+        return None
+    lands = min(serving, key=lambda f: f.ends_at).ends_at
+    return (f"{stay.item.label}: the flight now lands {ist(lands)}, after midnight, so the "
+            f"room for the night of {day_label(_day(stay.starts_at))} is still needed and "
+            f"nothing needs changing. It needs a late check-in, around {ist_time(lands)} IST.")
 
 
 def _activity_risk(act: View, root: View, views: dict[str, View],
@@ -217,6 +237,10 @@ def _assess(views: dict[str, View], drs: list[Disruption]) -> list[Assessment]:
             if reason:
                 stay_risk[v.item.id] = reason
                 a.at_risk.append(Risk(v.item.id, reason))
+            else:
+                note = _late_check_in(v, views)
+                if note:
+                    a.notes.append(note)
         for v in sorted((v for v in live if v.item.kind == "activity"), key=lambda v: v.starts_at):
             reason = _activity_risk(v, root, views, stay_risk)
             if reason:
@@ -630,7 +654,8 @@ def _step(session: Session, *, trip: Trip, a: Assessment, view: View, role: str,
             new_ci, new_co, same_ok = ci, co, False
         elif root.state == "broken":
             waiting = (f"Repair {root_label} first. If the replacement lands on the "
-                       "check-in day or the day before, this stay needs nothing. Call "
+                       "check-in day or the day before, or after midnight by 06:00 IST the "
+                       "next morning (a late check-in), this stay needs nothing. Call "
                        "find_repairs again after that repair.")
         else:
             arr = _arrival_into(views, root, item.city_code)
@@ -640,7 +665,7 @@ def _step(session: Session, *, trip: Trip, a: Assessment, view: View, role: str,
                 could.append(f"Book a flight to {city} landing by {day_label(ci)}, then call "
                              "find_repairs again")
             else:
-                new_ci = _day(arr.ends_at)
+                new_ci = first_night(arr.ends_at)  # landing by 06:00 needs the night before
                 new_co = co if co > new_ci else new_ci + timedelta(days=nights)
                 same_ok = True
         if new_ci is not None:
@@ -756,6 +781,8 @@ def _open_summary(views: dict[str, View], assessments: list[Assessment]) -> list
             entry["delay"] = (f"{_hours(d.details['delay_minutes'])}: now departs "
                               f"{ist(datetime.fromisoformat(d.details['new']['starts_at']))}, "
                               f"lands {ist(datetime.fromisoformat(d.details['new']['ends_at']))}")
+        if a.notes:
+            entry["notes"] = list(a.notes)
         if a.root_state == "resolved":
             entry["note"] = ("The disrupted booking itself has been changed or cancelled; "
                              "what is left is listed under at_risk.")
@@ -841,5 +868,10 @@ def find_repairs(session: Session, trip_id: str, now: datetime) -> dict[str, Any
         if steps else
         "Tell the user the disruption needs no action: nothing on the trip is at risk. It stays "
         "open until a repair is approved, and it blocks nothing.")
+    notes = [n for a in assessments for n in a.notes]
+    if notes:
+        out["notes"] = notes
+        out["next_step"] += (" Also tell the user each note in notes (for example a late "
+                             "check-in); notes need no change and offer nothing to book.")
     out.update(tail)
     return out
