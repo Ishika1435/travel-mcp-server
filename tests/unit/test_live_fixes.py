@@ -14,7 +14,7 @@ from receipts.domain import booking, disruptions, search
 from receipts.domain.itinerary import first_night, is_late_arrival, lands_for_stay
 from receipts.domain.policy import refund_for, regret_refund
 from receipts.models import Receipt
-from test_disruptions import DAY, arrives, book, brk, flights, item_of, new_trip, same_day
+from test_disruptions import DAY, arrives, book, brk, flights, item_of, new_trip
 
 CHECK_IN = datetime(2027, 1, 15, 14, 0, tzinfo=IST)
 
@@ -49,7 +49,8 @@ def test_first_night_for_an_arrival():
 def _trip_with_stay(db, now):
     """A BOM->GOI flight landing on 15 Jan after 07:00, a stay 15-18 Jan, an activity 16 Jan."""
     trip_id = new_trip(db, now)
-    f = next(r for r in flights(db, now) if same_day(r) and 7 <= arrives(r).hour < 18)
+    f = next(r for r in flights(db, now)
+             if arrives(r).date().isoformat() == DAY and 7 <= arrives(r).hour < 18)
     fid = book(db, now, trip_id, f["quote_id"])
     stay = search.search_stays(db, city="GOI", check_in=DAY, check_out="2027-01-18", guests=2,
                                max_price_per_night_rupees=None, min_rating=None,
