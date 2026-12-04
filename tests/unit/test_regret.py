@@ -292,7 +292,7 @@ def test_summary_basis_reads_as_if_cancelled_now(db, now):
     item = next(i for i in trips.summary(db, trip_id, now + timedelta(minutes=5))["items"]
                 if i["booking_id"] == bid)
     assert item["cancellation"]["basis"].startswith(
-        "If cancelled now: 5 minute(s) after booking, within the 60-minute regret window")
+        "If cancelled now: 5 minutes after booking, within the 60-minute regret window")
 
 
 def test_confirmation_expires(db, now):
@@ -339,7 +339,7 @@ def test_cancel_inside_the_window_states_the_basis_and_old_receipts_verify(db, n
     t = now + timedelta(minutes=20)
     rid = approve(db, t, trip_id, preview(db, t, trip_id, bid))
     assert db.get(Receipt, rid).payload["refund_basis"]["type"] == "regret_window"
-    assert "Refund basis: 20 minute(s) after booking, within the 60-minute regret window" \
+    assert "Refund basis: 20 minutes after booking, within the 60-minute regret window" \
         in receipt_text(db, rid)
     assert regret.used(db, trip_id) == 1
     all_valid(db, trip_id)

@@ -26,22 +26,38 @@ class Refund:
     reason: str
 
 
+def starts_in(hours: float) -> str:
+    """'about 102 days' from 2 days on, else whole hours: never 'starts in 2450 hours'."""
+    if hours >= 48:
+        return f"about {round(hours / 24)} days"
+    if hours < 1:
+        return "less than an hour"
+    h = int(hours)
+    return f"{h} hour{'s' if h != 1 else ''}"
+
+
+def ago(minutes: int) -> str:
+    if minutes < 1:
+        return "just now"
+    return f"{minutes} minute{'s' if minutes != 1 else ''} ago"
+
+
 def refund_for(total_paise: int, starts_at: datetime, now: datetime) -> Refund:
     if now >= starts_at:
         return Refund(0, 0, "It has already started, so there is no refund.")
     hours = (starts_at - now) / timedelta(hours=1)
     if hours >= 48:
-        return Refund(total_paise, 100, f"It starts in {int(hours)} hours, so the refund is full: "
-                                         f"{inr(total_paise)}.")
+        return Refund(total_paise, 100, f"It starts in {starts_in(hours)}, so the refund is "
+                                         f"full: {inr(total_paise)}.")
     half = (total_paise // 2) // 100 * 100  # round down to whole rupees
-    return Refund(half, 50, f"It starts in {int(hours)} hours (under 48), so the refund is 50%: "
-                            f"{inr(half)}.")
+    return Refund(half, 50, f"It starts in {starts_in(hours)} (under 48 hours), so the refund "
+                            f"is 50%: {inr(half)}.")
 
 
 def regret_refund(total_paise: int, booked_at: datetime, now: datetime) -> Refund:
     minutes = max(0, int((now - booked_at) / timedelta(minutes=1)))
     return Refund(total_paise, 100,
-                  f"Booked {minutes} minute(s) ago, within the 60-minute regret window, so the "
+                  f"Booked {ago(minutes)}, within the 60-minute regret window, so the "
                   f"refund is full: {inr(total_paise)}.")
 
 

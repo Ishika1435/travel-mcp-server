@@ -103,7 +103,9 @@ def apply(session: Session, booking: Booking, item: TripItem, now: datetime, ref
         return refund, basis
     total = int(booking.total_paise)
     minutes = max(0, int((now - booking.created_at).total_seconds() // 60))
-    text = (f"{minutes} minute(s) after booking, within the 60-minute regret window: full "
+    when = ("Just after booking" if minutes < 1 else
+            f"{minutes} minute{'s' if minutes != 1 else ''} after booking")
+    text = (f"{when}, within the 60-minute regret window: full "
             f"refund (the 48-hour policy alone gives {refund.percent}%)")
     return regret_refund(total, booking.created_at, now), {
         "type": TYPE, "disruption_id": basis.get("disruption_id"), "text": text}
