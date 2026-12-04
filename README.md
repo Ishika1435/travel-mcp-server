@@ -10,7 +10,7 @@ hash-chained to the trip's earlier receipts, and checkable with `verify_receipt`
 - **Health check:** `https://receipts-mcp.onrender.com/health`
 - **Receipt pages:** `https://receipts-mcp.onrender.com/receipt/<receipt_id>` (plain text,
   read-only)
-- **Version:** 0.6.3
+- **Version:** 0.6.4
 
 All inventory is **sample data**: synthetic flights, stays and activities for 10 Indian cities,
 1 Dec 2026 to 31 Mar 2027, with prices in rupees and times in IST. No real bookings or payments
@@ -126,7 +126,7 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
 ## Tests
 
 - **Unit tests** run on a real Postgres in GitHub Actions on every push (`pytest tests/unit`):
-  275 tests, including:
+  297 tests, including:
   - receipt chains and tamper checks
   - capacity races (8 trips for the last seat)
   - stale and duplicate approvals
@@ -134,7 +134,7 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
   - `break_my_trip` racing an open preview
   - one `confirmation_id` sent five times at once (one booking)
   - the regret window: 59 and 61 minutes, items that have started, once per item, 3 per trip
-- **Scenario tests** (34, covering S1 to S5, D40 and the audit fixes) run on throwaway trips that reset
+- **Scenario tests** (35, covering S1 to S5, D40, the audit fixes and the live-test fixes) run on throwaway trips that reset
   themselves.
   - On every CI run, the job `scenarios-local` runs them against the commit's own server,
     started inside the runner, before anything is deployed.
@@ -170,4 +170,4 @@ real database; it refuses Render URLs.
 - `src/receipts/migrations/` holds the Alembic migrations; `seed.py` holds the deterministic
   sample data.
 - `docs/PLAN.md` is the plan. `docs/DECISIONS.md` records every decision with its reason
-  (D0 to D42).
+  (D0 to D43).

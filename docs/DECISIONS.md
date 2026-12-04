@@ -893,3 +893,38 @@ account.
   scenario `tests/scenarios/test_audit_batch2.py`.
 - B12's boundaries and B13's locking need a controlled clock and database, so they are unit
   tests only.
+
+## D43 Fixes from an independent live test (4 Dec 2026, v0.6.4)
+**Decision.**
+- **Late arrivals keep the check-in night.** A flight that lands after midnight, up to and
+  including 06:00 IST, the morning after a stay's check-in day still gets the traveller to
+  that stay: they need that night's room. So:
+  - the stay is not at risk, and `find_repairs` does not offer to move check-in
+  - `find_repairs` (and the open disruptions in `get_trip_summary`) add a plain note: the
+    room for that night is still needed, nothing needs changing, and it needs a late
+    check-in around the landing time
+  - the dependency links (D26) use the same rule, so that flight is the stay's parent
+  - when a stay does need moving, the new check-in is the first night the traveller needs:
+    the night before, if the flight lands by 06:00
+
+  Landing after 06:00 the next morning, or later, keeps the old behaviour: the stay is at
+  risk and the options move check-in to the arrival day.
+- **book_item step 1 warns inside 48 hours.** When `starts_within_48_hours` is true, the
+  reply has a plain `warning`: "This starts within 48 hours: after the first 60 minutes,
+  cancelling refunds only 50%". If the regret window isn't available on this trip, the
+  warning says cancelling refunds only 50%. If it starts within the hour, the warning says
+  the refund is full until it starts. `next_step` and the `book_item` description tell the
+  assistant to say the warning before asking for a yes.
+- **Readable times.** Refund reasons say "about 102 days" instead of "2450 hours" (whole
+  hours under 2 days, "less than an hour" under 1), and "just now" or "1 minute ago"
+  instead of "0 minute(s) ago".
+
+**Why.** An independent live test of v0.6.3 found a stay offered for a check-in shift that
+would have left the traveller without a bed at 01:30, a 48-hour risk that was only in a
+boolean, and wording that read like machine output.
+
+**Consequence.**
+- Tests: `tests/unit/test_live_fixes.py`, and the live scenario
+  `tests/scenarios/test_live_fixes.py` (the warning; the late-arrival and wording cases need
+  a controlled clock, so they are unit tests only).
+- The 06:00 line is a fixed rule for sample data, not a hotel's real policy.
