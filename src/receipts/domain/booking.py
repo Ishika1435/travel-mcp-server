@@ -23,6 +23,7 @@ from receipts.domain import trips
 from receipts.domain.cities import BY_CODE
 from receipts.domain.formatting import day_label, inr, ist
 from receipts.domain.ledger import totals
+from receipts.domain.policy import REGRET_WINDOW
 from receipts.errors import DomainError
 from receipts.config import IST, receipt_page_url
 from receipts.models import (
@@ -358,7 +359,12 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
     mismatch = traveller_mismatch(trip, quote)
     if mismatch:
         out["traveller_warning"] = mismatch
+    warn = soon_warning(terms, starts, now)
+    if warn:
+        out["warning"] = warn
     out["next_step"] = (
+        ("Say the warning to the user first, in plain words, before asking for a yes. "
+         if warn else "") +
         "Show the user these details (what, when, price, and anything that differs from what "
         "they asked) and the cancellation terms (free_cancellation_until, "
         "refund_if_cancelled_now, regret_window), and any traveller_warning or "
@@ -372,6 +378,22 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
     out["trip_total"] = inr(before.net_paise)
     out["remaining_budget"] = inr(before.remaining_paise)
     return out
+
+
+def soon_warning(terms: dict[str, Any], starts: datetime, now: datetime) -> str | None:
+    """Step 1 only: a plain sentence when it starts within 48 hours, so the user hears that
+    the cheap free-cancellation period is short before they say yes."""
+    if not terms["starts_within_48_hours"]:
+        return None
+    if not terms["basis"].startswith("regret window"):
+        return ("This starts within 48 hours and the 60-minute regret window isn't available "
+                "for it on this trip, so cancelling refunds only 50% (nothing once it has "
+                "started).")
+    if starts - now <= REGRET_WINDOW:
+        return (f"This starts within the hour, at {ist(starts)}: cancelling refunds in full "
+                "until then, and nothing once it has started.")
+    return ("This starts within 48 hours: after the first 60 minutes, cancelling refunds only "
+            "50% (nothing once it has started).")
 
 
 def _label(quote: Quote, inv: list[Any]) -> str:
