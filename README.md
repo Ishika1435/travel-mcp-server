@@ -128,7 +128,7 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
 ## Tests
 
 - **Unit tests** run on a real Postgres in GitHub Actions on every push (`pytest tests/unit`):
-  383 tests, including:
+  382 tests, including:
   - receipt chains and tamper checks
   - capacity races (8 trips for the last seat)
   - stale and duplicate approvals
