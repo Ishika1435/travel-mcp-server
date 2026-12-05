@@ -734,7 +734,7 @@ def _step(session: Session, *, trip: Trip, a: Assessment, view: View, role: str,
     for i, o in enumerate(opts, start=1):
         o["option"] = i
     if item.kind == "flight":  # D44: say so when an option means a late check-in
-        stays = [views[i] for i in a.watch if views[i].item.kind == "stay"
+        stays = [views[i] for i in a.watch_ids if views[i].item.kind == "stay"
                  and views[i].state == "live" and views[i].item.city_code == item.city_code]
         for c, o in zip(shown, opts):
             late = [v for v in stays if is_late_arrival(c.offer.ends_at, v.starts_at)]
