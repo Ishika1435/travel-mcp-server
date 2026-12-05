@@ -973,5 +973,6 @@ times. Where this entry differs, it replaces D43.
   `test_live_fixes.py` (72-hour line, the warning's figure).
 - The live S3 scenarios (`tests/scenarios/test_s3_booking.py`) no longer assume seats on
   9 Mar 2027: they use the first date from then, within 20 days, with a Delhi to Jaipur
-  flight that has enough seats (4 for the rebook test, 2 otherwise). Other trips on the
-  shared server had used up 9 Mar.
+  flight that has enough seats (4 for the rebook test, 2 otherwise), and the stay and
+  activity scenario uses the first check-in date with a Kochi room free for 3 nights. Other
+  trips on the shared server had used up 9 Mar.
