@@ -10,7 +10,7 @@ hash-chained to the trip's earlier receipts, and checkable with `verify_receipt`
 - **Health check:** `https://receipts-mcp.onrender.com/health`
 - **Receipt pages:** `https://receipts-mcp.onrender.com/receipt/<receipt_id>` (plain text,
   read-only)
-- **Version:** 0.6.6
+- **Version:** 0.7.0 (18 tools)
 
 All inventory is **sample data**: synthetic flights, stays and activities for 10 Indian cities,
 1 Dec 2026 to 31 Mar 2027, with prices in rupees and times in IST. No real bookings or payments
@@ -31,11 +31,13 @@ Inspector). Nothing else is needed. Then ask, for example:
 | Step | Tools |
 |---|---|
 | Plan | `create_trip` (budget, travellers) then `search_flights`, `search_stays`, `search_activities`. Each result has a `quote_id` that holds its price for 15 minutes, and its cancellation terms (`free_cancellation_until`, `refund_if_cancelled_now`). |
+| Choose | `compare_options(trip_id, quote_ids, priority)` ranks 2 to 5 quotes of one kind with a documented score and says why, including what would make the runner-up win (D46). Read-only. |
 | Book | Two steps (D40). `book_item(trip_id, quote_id)` books nothing: it returns the details, the cancellation terms and a `confirmation_id`. After the user says yes, `book_item(trip_id, quote_id, confirmation_id)` books. Safe to retry. |
 | Change or cancel | `preview_change` (a dry run showing the refund and net amount) then `change_booking` or `cancel_booking` with the `preview_id`, after a clear yes. |
 | Break | `break_my_trip(trip_id, booking_id, kind)`: a **demo tool** that simulates a provider disruption on one booking of this trip only. |
 | Repair | `find_repairs(trip_id)` lists what is broken or at risk, in repair order, with real options and their cost. Each repair is applied through `preview_change` and then `change_booking` or `cancel_booking`. |
 | Audit | `get_trip_summary`, `get_ledger` (also the resource `trip://{trip_id}/ledger`), `get_receipt`, `verify_receipt`. |
+| Share | `split_costs(trip_id, people, shares)` splits the ledger's net spend between 2 to 9 people; the shares add up exactly (D46). Read-only; names are not stored. |
 | Start over | `reset_demo_data(trip_id)` resets that one trip and nothing else. |
 
 `ping` checks that the connection works.
@@ -126,7 +128,7 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
 ## Tests
 
 - **Unit tests** run on a real Postgres in GitHub Actions on every push (`pytest tests/unit`):
-  322 tests, including:
+  365 tests, including:
   - receipt chains and tamper checks
   - capacity races (8 trips for the last seat)
   - stale and duplicate approvals
@@ -134,12 +136,17 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
   - `break_my_trip` racing an open preview
   - one `confirmation_id` sent five times at once (one booking)
   - the regret window: 59 and 61 minutes, items that have started, once per item, 3 per trip
-- **Scenario tests** (35, covering S1 to S5, D40, the audit fixes and the live-test fixes) run on throwaway trips that reset
+- **Scenario tests** (37, covering S1 to S5, D40, the audit fixes, the live-test fixes, `compare_options` and `split_costs`) run on throwaway trips that reset
   themselves.
   - On every CI run, the job `scenarios-local` runs them against the commit's own server,
     started inside the runner, before anything is deployed.
   - Against the deployed URL:
     `gh workflow run ci.yml -f mcp_url=https://receipts-mcp.onrender.com/mcp`.
+
+- **Honesty check:** `python scripts/honesty_check.py --url <mcp url> [--n 30]` runs
+  break-and-repair scenarios on throwaway trips and checks every reported figure against the
+  ledger and the trip summary, and every receipt with `verify_receipt`. The latest run is in
+  [docs/HONESTY_REPORT.md](docs/HONESTY_REPORT.md).
 
 The unit-test fixture drops the schema of the database in `DATABASE_URL`. Never point it at a
 real database; it refuses Render URLs.
@@ -170,4 +177,4 @@ real database; it refuses Render URLs.
 - `src/receipts/migrations/` holds the Alembic migrations; `seed.py` holds the deterministic
   sample data.
 - `docs/PLAN.md` is the plan. `docs/DECISIONS.md` records every decision with its reason
-  (D0 to D45).
+  (D0 to D46).

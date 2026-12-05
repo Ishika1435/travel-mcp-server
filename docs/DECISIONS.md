@@ -997,3 +997,72 @@ whose stay is fine or that have no stay.
 stay and activity with no flight, a same-day flight with no other disruption, (a) after a closed
 flight disruption, (b) with an open delay, (c) both, and that the delay never claims the
 activity, in either order.
+
+## D46 compare_options, split_costs and the honesty check (5 Dec 2026, v0.7.0)
+Three read-only additions. No schema change, and no change to booking, change, cancel or break.
+
+**Decision.**
+1. **`compare_options(trip_id, quote_ids, priority='balanced')`** ranks 2 to 5 quotes of one
+   kind and says why. It reads the quotes, their inventory and the trip's ledger totals, and
+   writes nothing: it never refreshes, holds or books a quote.
+   - **Components**, each 0 to 100, scaled across the options compared (min-max):
+     - price: cheapest 100, dearest 0
+     - time: flights by arrival, activities by start; earliest 100, latest 0. A flight
+       landing 00:00 to 06:00 IST scores 0 on time. Not used for stays (all check in at
+       14:00).
+     - rating: highest 100, lowest 0. Stays and activities only.
+     - budget: 100 if the price fits the trip's remaining budget, else 0.
+
+     When every option has the same value for a component, all score 100 on it.
+   - **Weights** by priority, rescaled to the components the kind has so they sum to 1:
+
+     | priority | price | time | rating | budget |
+     |---|---|---|---|---|
+     | balanced (default) | 0.40 | 0.25 | 0.25 | 0.10 |
+     | cheapest | 0.70 | 0.10 | 0.10 | 0.10 |
+     | earliest | 0.10 | 0.70 | 0.10 | 0.10 |
+     | best_rated | 0.10 | 0.10 | 0.70 | 0.10 |
+
+     For a flight under balanced: price 0.533, time 0.333, budget 0.133.
+   - **score** = sum of weight x component. Ties go to the lower price, then to the order the
+     quote_ids were given. The same input gives the same output.
+   - **runner_up_wins_if** re-scores with one condition relaxed at a time and lists each one
+     that makes the runner-up first, from the real figures: the extra budget it needs ("if you
+     can spend ₹500 more"), no late-arrival penalty ("if arriving after midnight is fine (it
+     lands at 00:35)"), and each other priority with the real differences ("if price matters
+     most (it is ₹1,800 cheaper, lands 3 h later)"). If none does, it says so.
+   - **explanation** is one plain sentence to read out as it is, built only from those
+     figures: what the best wins on (cheapest, earliest, highest rated, within budget, or the
+     best balance with its figures), its flags, then runner_up_wins_if.
+   - **Flags:** "lands at 00:35, late check-in needed" and "over the remaining budget by ₹X".
+     The late-arrival rule is `itinerary.lands_after_midnight`, the same single definition
+     repairs use (D43, D44: 00:00 up to and including 06:00 IST).
+   - **Errors** (ok: false, plain words): unknown trip; unknown or expired quote ("search
+     again"; never refreshed); a quote whose item has started; mixed kinds; a quote_id listed
+     twice; fewer than 2 or more than 5; an unknown priority; quote_ids not a list.
+2. **`split_costs(trip_id, people, shares=None)`** shares the net spend (ledger charges minus
+   refunds) between 2 to 9 people, given as a number or as names (1 to 40 characters,
+   whitespace collapsed, no duplicates ignoring case). `shares` are optional positive weights
+   up to 1,000, one per person. Rounding is largest remainder: everyone gets the rounded-down
+   amount in whole rupees (paise if the amount has paise), then the units left over go one
+   each to the largest remainders, ties to the earlier name, so the shares sum exactly to the
+   net. The trip total and each item (per booking, from the ledger) are each split this way.
+   Nothing is stored; names are only in the reply.
+3. **`scripts/honesty_check.py`** runs N (default 30) break-and-repair scenarios against an
+   MCP URL, rotating flight cancelled, flight delayed (1 to 24 hours), stay unavailable and
+   activity closed, each with and without dependents, on throwaway trips. After every booking,
+   break and repair it compares the reported trip_total, remaining_budget, price, refund,
+   at_risk and receipt ids with get_ledger and get_trip_summary, and calls verify_receipt on
+   every receipt. It prints a table and writes `docs/HONESTY_REPORT.md` with every mismatch
+   and error in full, then resets every trip it made. It paces calls at about 4 a second.
+
+**Why.** Planning with a reason, splitting costs and a measured honesty rate were the
+remaining items of the plan (D0, D13). All three only read, so they add no risk to the money
+path.
+
+**Consequence.**
+- 18 tools. The server instructions mention both new tools.
+- Tests: `tests/unit/test_batch4.py` (every error path, the scoring, rounding that always
+  sums exactly, including refunds and odd amounts) and `tests/scenarios/test_batch4.py`.
+- `compare_options` scores only the options given; it is a ranking, not a recommendation of
+  anything outside the search.
