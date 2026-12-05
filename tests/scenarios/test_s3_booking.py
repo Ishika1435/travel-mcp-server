@@ -133,9 +133,16 @@ async def test_stay_and_activity_bookings_read_back(mcp_url):
     """Regression for the stay/activity reply bug found on the live server on 30 Nov."""
     async with Client(mcp_url) as client:
         trip_id = await new_trip(client, budget=80000)
-        stay = await call(client, "search_stays", {"city": "Kochi", "check_in": DATE,
-                                                   "check_out": "2027-03-12", "guests": 2})
-        act = await call(client, "search_activities", {"city": "Kochi", "date": DATE,
+        start = date.fromisoformat(DATE)
+        for k in range(FALLBACK_DAYS):  # other trips can fill Kochi's hotels on the shared server
+            day = start + timedelta(days=k)
+            stay = await call(client, "search_stays", {
+                "city": "Kochi", "check_in": day.isoformat(),
+                "check_out": (day + timedelta(days=3)).isoformat(), "guests": 2})
+            if stay["count"] >= 1:
+                break
+        assert stay["count"] >= 1, stay
+        act = await call(client, "search_activities", {"city": "Kochi", "date": day.isoformat(),
                                                        "participants": 2})
         for option in (stay["results"][0], act["results"][0]):
             out = await book_confirmed(client, {"trip_id": trip_id,
