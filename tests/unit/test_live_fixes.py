@@ -111,7 +111,8 @@ def test_step_one_warns_when_it_starts_within_48_hours(db, now):
     out = _confirm(db, now, "2026-12-01")
     assert out["cancellation"]["starts_within_48_hours"] is True
     assert out["warning"].startswith(
-        "This starts within 48 hours: after the first 60 minutes, cancelling refunds only 50%")
+        "This starts within 48 hours: after the first 60 minutes, cancelling refunds only ₹")
+    assert out["warning"].endswith("(50%), and nothing once it has started.")
     assert out["next_step"].startswith("Say the warning to the user first")
 
 
@@ -123,13 +124,13 @@ def test_no_warning_when_it_starts_later(db, now):
 
 def test_warning_without_a_regret_window_and_within_the_hour(now):
     no_window = {"starts_within_48_hours": True, "basis": "standard 48-hour policy"}
-    w = booking.soon_warning(no_window, now + timedelta(hours=5), now)
-    assert "regret window isn't available" in w and "only 50%" in w
+    w = booking.soon_warning(no_window, 1234500, now + timedelta(hours=5), now)
+    assert "regret window isn't available" in w and "refunds only ₹6,172 (50%)" in w
     window = {"starts_within_48_hours": True, "basis": "regret window: full refund ..."}
-    w = booking.soon_warning(window, now + timedelta(minutes=40), now)
+    w = booking.soon_warning(window, 1234500, now + timedelta(minutes=40), now)
     assert w.startswith("This starts within the hour") and "50%" not in w
     far = {"starts_within_48_hours": False, "basis": "standard 48-hour policy"}
-    assert booking.soon_warning(far, now + timedelta(days=9), now) is None
+    assert booking.soon_warning(far, 1234500, now + timedelta(days=9), now) is None
 
 
 async def test_book_item_description_says_to_give_the_warning():
@@ -145,7 +146,9 @@ async def test_book_item_description_says_to_give_the_warning():
 
 @pytest.mark.parametrize("hours,text", [
     (2450, "It starts in about 102 days, so the refund is full"),
-    (48, "It starts in about 2 days"),
+    (73, "It starts in about 3 days"),
+    (72, "It starts in 72 hours, so the refund is full"),
+    (48, "It starts in 48 hours, so the refund is full"),
     (47.5, "It starts in 47 hours (under 48 hours)"),
     (1, "It starts in 1 hour (under 48 hours)"),
     (0.5, "It starts in less than an hour"),

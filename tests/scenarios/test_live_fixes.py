@@ -31,7 +31,8 @@ async def test_step_one_warns_inside_48_hours(mcp_url):
                                                      "quote_id": near["results"][-1]["quote_id"]})
             assert first["status"] == "awaiting_confirmation", first
             assert first["cancellation"]["starts_within_48_hours"] is True
-            assert "after the first 60 minutes, cancelling refunds only 50%" in first["warning"]
+            assert "after the first 60 minutes, cancelling refunds only ₹" in first["warning"]
+            assert "(50%)" in first["warning"]
             assert first["next_step"].startswith("Say the warning to the user first")
 
             far = await call(client, "search_flights", {"origin": "Delhi",

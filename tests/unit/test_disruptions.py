@@ -436,10 +436,10 @@ def test_breaking_twice(db, now):
     assert d1 != rid1
 
 
-def test_delay_twice_returns_the_first(db, now):
+def test_the_same_delay_twice_returns_the_first(db, now):
     trip_id, f, s, a = story(db, now)
     rid1, _ = brk(db, now, trip_id, f, "flight_delayed", 2)
-    rid2, dup = brk(db, now, trip_id, f, "flight_delayed", 5)
+    rid2, dup = brk(db, now, trip_id, f, "flight_delayed", 2)
     assert dup and rid1 == rid2
 
 
