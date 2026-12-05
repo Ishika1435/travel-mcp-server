@@ -27,8 +27,9 @@ class Refund:
 
 
 def starts_in(hours: float) -> str:
-    """'about 102 days' from 2 days on, else whole hours: never 'starts in 2450 hours'."""
-    if hours >= 48:
+    """'about 102 days' when more than 72 hours away, else whole hours: never
+    'starts in 2450 hours'."""
+    if hours > 72:
         return f"about {round(hours / 24)} days"
     if hours < 1:
         return "less than an hour"

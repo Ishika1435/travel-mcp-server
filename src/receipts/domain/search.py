@@ -49,7 +49,9 @@ def _duration(minutes: int) -> str:
 
 
 def _left(n: int, noun: str) -> str:
-    return f"only {n} {noun} left" if n <= 3 else f"{n} {noun} left"
+    """'only 1 seat left', 'only 3 seats left', '40 seats left'."""
+    word = noun if n != 1 else noun[:-1]
+    return f"only {n} {word} left" if n <= 3 else f"{n} {word} left"
 
 
 def _quote_fields(q) -> dict[str, Any]:
