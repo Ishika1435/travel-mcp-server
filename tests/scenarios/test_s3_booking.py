@@ -7,10 +7,14 @@ tests/unit/test_concurrency.py on CI Postgres.
 
 from __future__ import annotations
 
+import re
+from datetime import date, timedelta
+
 from live_twostep import book_confirmed
 from mcp import Client
 
 DATE = "2027-03-09"
+FALLBACK_DAYS = 20  # the shared server's seats on DATE can run out; try the next days
 
 
 async def call(client: Client, tool: str, args: dict) -> dict:
@@ -27,12 +31,30 @@ async def new_trip(client: Client, budget: int = 60000) -> str:
     return out["trip_id"]
 
 
-async def first_flight(client: Client) -> dict:
+def seats(option: dict) -> int:
+    return int(re.search(r"\d+", option["seats"]).group())
+
+
+async def search(client: Client, day: str) -> dict:
     out = await call(client, "search_flights", {"origin": "Delhi", "destination": "Jaipur",
-                                                "date": DATE, "passengers": 2})
-    assert out["ok"] and out["count"] >= 1, out
-    assert "book_item" in out["next_step"]
-    return out["results"][0]
+                                                "date": day, "passengers": 2})
+    assert out["ok"], out
+    return out
+
+
+async def first_flight(client: Client, min_seats: int = 2) -> dict:
+    """The first Delhi to Jaipur flight with at least min_seats seats, on DATE or, if other
+    trips have used them up on the shared server, the next date that has them."""
+    start = date.fromisoformat(DATE)
+    for k in range(FALLBACK_DAYS):
+        day = (start + timedelta(days=k)).isoformat()
+        out = await search(client, day)
+        ok = [r for r in out["results"] if seats(r) >= min_seats]
+        if ok:
+            assert "book_item" in out["next_step"]
+            return {**ok[0], "_date": day}
+    raise AssertionError(f"No Delhi to Jaipur flight with {min_seats} seats from {DATE} "
+                         f"for {FALLBACK_DAYS} days")
 
 
 async def test_plan_book_audit(mcp_url):
@@ -69,10 +91,10 @@ async def test_plan_book_audit(mcp_url):
 async def test_already_booked_with_a_new_quote(mcp_url):
     async with Client(mcp_url) as client:
         trip_id = await new_trip(client)
-        option = await first_flight(client)
+        option = await first_flight(client, min_seats=4)  # still listed after taking 2
         await book_confirmed(client, {"trip_id": trip_id, "quote_id": option["quote_id"]})
-        fresh = await first_flight(client)
-        assert fresh["flight"] == option["flight"]
+        again = await search(client, option["_date"])
+        fresh = next(r for r in again["results"] if r["flight"] == option["flight"])
         out = await call(client, "book_item", {"trip_id": trip_id, "quote_id": fresh["quote_id"]})
         assert out["ok"] is False and "already has" in out["error"]
         assert len(out["alternatives"]) == 2
