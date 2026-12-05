@@ -976,3 +976,24 @@ times. Where this entry differs, it replaces D43.
   flight that has enough seats (4 for the rebook test, 2 otherwise), and the stay and
   activity scenario uses the first check-in date with a Kochi room free for 3 nights. Other
   trips on the shared server had used up 9 Mar.
+
+## D45 A broken stay always flags the activities during it (5 Dec 2026, v0.6.6)
+**Decision.** When `stay_unavailable` breaks a stay, every activity during that stay is at
+risk and belongs to that stay's disruption: on its receipt's `at_risk`, its open-disruption
+entry and its repair step. This holds whatever else is on the trip: a closed flight
+disruption, an open delay, or both.
+
+**Why.** A live retest of 0.6.5 found `at_risk: []` on the stay's receipt and only the stay in
+`find_repairs`. The cause was not D44's attribution change, nor the other disruptions. An older
+rule said an activity is fine when a flight lands in its city at least an hour before it
+starts, and that rule ran before the "its stay is unavailable" check. So an activity on the
+flight's arrival day was never flagged when its stay broke, even with no other disruption on
+the trip. A trip with no flight didn't hit it, which is why a fresh stay and activity worked.
+The broken stay is now checked first. The same-day-flight rule still applies to activities
+whose stay is fine or that have no stay.
+
+**Consequence.** Tests: `tests/unit/test_stay_break_regression.py`, on BOM to HYD on 15 Jan
+(DS212 landing 08:40, MW213 as the same-day replacement, the 18:30 Golconda show). It covers a
+stay and activity with no flight, a same-day flight with no other disruption, (a) after a closed
+flight disruption, (b) with an open delay, (c) both, and that the delay never claims the
+activity, in either order.
