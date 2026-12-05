@@ -42,6 +42,9 @@ words and offer the alternatives it lists. After each booking, tell the user wha
 the trip total and the remaining budget. To test repairs, break_my_trip (demo only) simulates
 a provider disruption on one booking; find_repairs then lists real options in repair order,
 applied through preview_change and change_booking or cancel_booking.
+When the user asks which option to take, compare_options ranks 2 to 5 quotes of one kind and
+gives the reason; read its explanation out. split_costs shares the net spend between people.
+Both only read.
 reset_demo_data resets exactly one trip by trip_id;
 there is no way to reset all trips, so never offer a system-wide reset. No login is needed."""
 
@@ -598,6 +601,68 @@ def get_ledger(trip_id: TripArg) -> dict[str, Any]:
 
     ratelimit.check(trip_id=trip_id)
     return _in_session(lambda s: trips.ledger(s, trip_id))
+
+
+@mcp.tool(
+    description=(
+        "Compare 2 to 5 options of one kind (flights, stays or activities) and say which to "
+        "take, with the reason. Use it after a search when the user asks which option to pick, "
+        "and always give them the reason. Arguments: trip_id; quote_ids (2 to 5 quote_ids of "
+        "the same kind, from a recent search, still within their 15 minutes); optional priority: "
+        "'balanced' (default), 'cheapest', 'earliest' or 'best_rated'. Returns every option "
+        "ranked with a score from 0 to 100 and its breakdown (price, time of arrival or start, "
+        "rating where it exists, fit to the trip's remaining budget), best, runner_up, "
+        "runner_up_wins_if (a sentence from the real figures, e.g. 'if you can spend ₹2,000 "
+        "more') and explanation: one plain sentence to read to the user as it is. Flags a flight "
+        "landing between 00:00 and 06:00 (late check-in needed) and any option over the "
+        "remaining budget. It only reads: it books, holds and changes nothing. To book the "
+        "choice, call book_item. Fails with ok: false and a plain reason for an unknown trip, an "
+        "unknown or expired quote (search again), options of different kinds, a quote_id listed "
+        "twice, or fewer than 2 or more than 5 quote_ids."
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def compare_options(
+    trip_id: TripArg,
+    quote_ids: Annotated[list[str], Field(
+        description="2 to 5 quote_ids of the same kind from a recent search.")],
+    priority: Annotated[str, Field(
+        description="'balanced' (default), 'cheapest', 'earliest' or 'best_rated'.")] = "balanced",
+) -> dict[str, Any]:
+    from receipts.domain import compare
+
+    ratelimit.check(trip_id=trip_id)
+    return _timed(lambda s: compare.compare(s, trip_id=trip_id, quote_ids=quote_ids,
+                                            priority=priority, now=_now()))
+
+
+@mcp.tool(
+    description=(
+        "Split a trip's net spend between people. Use it when the user asks who owes what. "
+        "Arguments: trip_id; people: the number of people (2 to 9) or a list of 2 to 9 short "
+        "names (up to 40 characters each); optional shares: one positive weight per person in "
+        "the same order, e.g. [2, 1, 1] for a double share (default: equal). The net spend is "
+        "read from the ledger: charges minus refunds. Returns each person's share, which add up "
+        "exactly to the net (rupees left over by rounding go to the largest remainders), a "
+        "per-item breakdown, and a check line. It only reads: nothing is paid or charged, and "
+        "names are not stored. Fails with ok: false and a plain reason for an unknown trip or "
+        "invalid people or shares."
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def split_costs(
+    trip_id: TripArg,
+    people: Annotated[list[str] | int, Field(
+        description="How many people (2 to 9), or their short names as a list.")],
+    shares: Annotated[list[float] | None, Field(
+        description="Optional weights, one per person, e.g. [2, 1, 1]. Default: equal.")] = None,
+) -> dict[str, Any]:
+    from receipts.domain import costs
+
+    ratelimit.check(trip_id=trip_id)
+    return _in_session(lambda s: costs.split(s, trip_id=trip_id, people=people, shares=shares))
 
 
 @mcp.resource("trip://{trip_id}/ledger", name="trip_ledger", mime_type="application/json",
