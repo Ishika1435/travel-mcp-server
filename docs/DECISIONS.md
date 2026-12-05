@@ -1000,6 +1000,7 @@ activity, in either order.
 
 ## D46 compare_options, split_costs and the honesty check (5 Dec 2026, v0.7.0)
 Three read-only additions. No schema change, and no change to booking, change, cancel or break.
+(compare_options is amended by D47: priorities per kind and the late-arrival rule.)
 
 **Decision.**
 1. **`compare_options(trip_id, quote_ids, priority='balanced')`** ranks 2 to 5 quotes of one
@@ -1066,3 +1067,46 @@ path.
   sums exactly, including refunds and odd amounts) and `tests/scenarios/test_batch4.py`.
 - `compare_options` scores only the options given; it is a ranking, not a recommendation of
   anything outside the search.
+
+## D47 compare_options: priorities per kind and the late-arrival rule (5 Dec 2026, v0.7.1)
+Found in a live test of 0.7.0. Read-only, no schema change; only `compare_options` changes.
+
+**Decision.**
+1. **Only priorities the kind has.** Each priority is about one component: cheapest about
+   price, earliest about time, best_rated about rating (balanced about all of them).
+   `runner_up_wins_if` offers "if <priority> matters most" only when the kind has that
+   component: flights have no rating, stays no time. Before this, a flight's best_rated fell
+   back to equal weights and could produce "if rating matters most". The balanced condition
+   names only the kind's components ("you weigh price and time together" for flights). When
+   several priorities flip to the runner-up, the real differences are given once, after the
+   last of them.
+2. **Late arrival is not the best pick when there is a fair alternative.** If the top-scoring
+   option is a flight landing 00:00 to 06:00 IST (`itinerary.lands_after_midnight`, the same
+   rule as repairs) and the priority is not `cheapest`, the highest-scoring option without a
+   late arrival goes first instead, provided it fits the remaining budget and costs at most
+   **30% more** (`LATE_GAP_PCT = 30`; `alternative price x 100 <= late price x 130`, so
+   exactly 30% qualifies). Scores and breakdowns are unchanged; only the order moves, and
+   `ranked`, `best`, `runner_up` and `runner_up_wins_if` all use the same order
+   (`compare.choose`). The explanation names the passed-over flight with the real gap:
+   "IJ319 is ₹913 cheaper but lands at 00:35 and needs a late check-in, so DS317 goes first
+   at 19% more." The runner-up condition "if arriving after midnight is fine" drops both the
+   time penalty and this rule.
+   - Under `cheapest` the cheapest still goes first, and the first sentence carries the
+     warning: "IJ319 is the best pick: cheapest at ₹4,835, but it lands at 00:35 and needs a
+     late check-in."
+   - Whenever a late flight stays first, the warning is in the first sentence; if an
+     alternative fits the budget but is more than 30% dearer, the explanation says so with
+     the figures.
+3. **The explanation is one plain paragraph** built from the real figures, with no line
+   breaks (tested for every priority).
+
+**Why 30%.** A judgement call, set with the user: a late check-in (arriving after midnight,
+often with a lost night's sleep) is worth paying a moderate premium to avoid, but beyond about
+30% the saving is large enough that the user should decide, so the cheaper flight stays first
+with the warning. In the reported case (Delhi to Mumbai, 15 Mar) DS317 costs ₹5,748 against
+IJ319's ₹4,835, 19% more. The figure is one constant, `LATE_GAP_PCT`.
+
+**Consequence.** `ranked` can show a lower score above a higher one when the rule applies; the
+explanation says why. Tests: `tests/unit/test_batch5.py` (each kind, random options, the 30%
+boundary both ways, over budget, cheapest, the 15 Mar case on seeded data) and
+`tests/scenarios/test_batch5.py`.

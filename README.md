@@ -10,7 +10,7 @@ hash-chained to the trip's earlier receipts, and checkable with `verify_receipt`
 - **Health check:** `https://receipts-mcp.onrender.com/health`
 - **Receipt pages:** `https://receipts-mcp.onrender.com/receipt/<receipt_id>` (plain text,
   read-only)
-- **Version:** 0.7.0 (18 tools)
+- **Version:** 0.7.1 (18 tools)
 
 All inventory is **sample data**: synthetic flights, stays and activities for 10 Indian cities,
 1 Dec 2026 to 31 Mar 2027, with prices in rupees and times in IST. No real bookings or payments
@@ -31,7 +31,7 @@ Inspector). Nothing else is needed. Then ask, for example:
 | Step | Tools |
 |---|---|
 | Plan | `create_trip` (budget, travellers) then `search_flights`, `search_stays`, `search_activities`. Each result has a `quote_id` that holds its price for 15 minutes, and its cancellation terms (`free_cancellation_until`, `refund_if_cancelled_now`). |
-| Choose | `compare_options(trip_id, quote_ids, priority)` ranks 2 to 5 quotes of one kind with a documented score and says why, including what would make the runner-up win (D46). Read-only. |
+| Choose | `compare_options(trip_id, quote_ids, priority)` ranks 2 to 5 quotes of one kind with a documented score and says why, including what would make the runner-up win; a flight landing 00:00 to 06:00 is not the best pick when an option within budget costs at most 30% more (D46, D47). Read-only. |
 | Book | Two steps (D40). `book_item(trip_id, quote_id)` books nothing: it returns the details, the cancellation terms and a `confirmation_id`. After the user says yes, `book_item(trip_id, quote_id, confirmation_id)` books. Safe to retry. |
 | Change or cancel | `preview_change` (a dry run showing the refund and net amount) then `change_booking` or `cancel_booking` with the `preview_id`, after a clear yes. |
 | Break | `break_my_trip(trip_id, booking_id, kind)`: a **demo tool** that simulates a provider disruption on one booking of this trip only. |
@@ -128,7 +128,7 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
 ## Tests
 
 - **Unit tests** run on a real Postgres in GitHub Actions on every push (`pytest tests/unit`):
-  365 tests, including:
+  383 tests, including:
   - receipt chains and tamper checks
   - capacity races (8 trips for the last seat)
   - stale and duplicate approvals
@@ -136,7 +136,7 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
   - `break_my_trip` racing an open preview
   - one `confirmation_id` sent five times at once (one booking)
   - the regret window: 59 and 61 minutes, items that have started, once per item, 3 per trip
-- **Scenario tests** (37, covering S1 to S5, D40, the audit fixes, the live-test fixes, `compare_options` and `split_costs`) run on throwaway trips that reset
+- **Scenario tests** (38, covering S1 to S5, D40, the audit fixes, the live-test fixes, `compare_options` and `split_costs`) run on throwaway trips that reset
   themselves.
   - On every CI run, the job `scenarios-local` runs them against the commit's own server,
     started inside the runner, before anything is deployed.
@@ -177,4 +177,4 @@ real database; it refuses Render URLs.
 - `src/receipts/migrations/` holds the Alembic migrations; `seed.py` holds the deterministic
   sample data.
 - `docs/PLAN.md` is the plan. `docs/DECISIONS.md` records every decision with its reason
-  (D0 to D46).
+  (D0 to D47).
