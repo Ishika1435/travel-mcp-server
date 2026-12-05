@@ -195,6 +195,10 @@ def _activity_risk(act: View, root: View, views: dict[str, View],
     covering = [v for v in views.values()
                 if v.item.kind == "stay" and v.item.city_code == city and v.state != "gone"
                 and v.starts_at <= start < v.ends_at]
+    # D45: the stay this disruption broke always flags the activities during it, even when a
+    # flight lands that day in time for the activity itself (the check below).
+    if any(v.item.id == root.item.id and v.state == "broken" for v in covering):
+        return f"Its stay ({root.item.label}) is unavailable: the hotel can't honour it."
     if any(v.state == "live" and v.item.id not in stay_risk for v in covering):
         return None
     if any(f for f in _flights_into(views, city)
