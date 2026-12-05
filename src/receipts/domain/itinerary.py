@@ -31,11 +31,17 @@ def _day(dt):
 LATE_ARRIVAL_BY = time(6, 0)  # IST: landing up to this time still needs the night before
 
 
+def lands_after_midnight(lands_at: datetime) -> bool:
+    """The one late-arrival rule (D43, D44, D46): landing from 00:00 up to and including
+    06:00 IST. Repairs use it to keep the check-in night; compare_options uses it to flag a
+    late check-in."""
+    return lands_at.astimezone(IST).time() <= LATE_ARRIVAL_BY
+
+
 def is_late_arrival(lands_at: datetime, check_in_at: datetime) -> bool:
     """Lands after midnight, by 06:00, the morning after the check-in day."""
-    local = lands_at.astimezone(IST)
-    return (local.date() == _day(check_in_at) + timedelta(days=1)
-            and local.time() <= LATE_ARRIVAL_BY)
+    return (_day(lands_at) == _day(check_in_at) + timedelta(days=1)
+            and lands_after_midnight(lands_at))
 
 
 def lands_for_stay(lands_at: datetime, check_in_at: datetime) -> bool:
@@ -48,10 +54,9 @@ def lands_for_stay(lands_at: datetime, check_in_at: datetime) -> bool:
 def first_night(lands_at: datetime) -> date:
     """The first night someone landing then needs a room for: landing by 06:00 needs the
     night before."""
-    local = lands_at.astimezone(IST)
-    if local.time() <= LATE_ARRIVAL_BY:
-        return local.date() - timedelta(days=1)
-    return local.date()
+    if lands_after_midnight(lands_at):
+        return _day(lands_at) - timedelta(days=1)
+    return _day(lands_at)
 
 
 def _parent(item: TripItem, items: list[TripItem]) -> str | None:
