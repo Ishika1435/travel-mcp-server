@@ -1,8 +1,9 @@
 """Regression found live on 0.6.5: a broken stay must flag the activity during it, whatever
 else has happened on the trip (a closed flight disruption, an open delay, or both).
 
-The trip: a BOM->GOI flight landing on the morning of 15 Jan, a stay from 15 Jan, and an
-activity late on 15 Jan, during the stay and on the flight's arrival day.
+The trip: BOM->HYD flight DS212 landing 08:40 on 15 Jan, a stay from 15 Jan, and the 18:30
+Golconda show on 15 Jan, during the stay and on the flight's arrival day. MW213 (lands 10:05)
+is the same-day replacement, still early enough with a 4-hour delay.
 """
 
 from __future__ import annotations
@@ -15,7 +16,9 @@ from sqlalchemy import select
 from receipts.config import IST
 from receipts.domain import disruptions, search
 from receipts.models import Disruption, Receipt
-from test_disruptions import DAY, approve, arrives, book, brk, flights, item_of, new_trip, preview
+from test_disruptions import DAY, approve, arrives, book, brk, item_of, new_trip, preview
+
+CITY = "HYD"
 
 
 def _end(when: str) -> datetime:
@@ -30,14 +33,17 @@ def _trip(db, now, with_flight=True):
     trip_id = new_trip(db, now)
     f = None
     if with_flight:
-        early = next(r for r in flights(db, now)
-                     if arrives(r).date().isoformat() == DAY and arrives(r).hour < 11)
+        res = search.search_flights(db, origin="BOM", destination=CITY, date=DAY, passengers=2,
+                                    max_price_rupees=None, sort_by="departure", limit=20,
+                                    now=now)["results"]
+        early = next(r for r in res if r["flight"].endswith("DS212"))
+        assert arrives(early).hour == 8
         f = book(db, now, trip_id, early["quote_id"])
-    stay = search.search_stays(db, city="GOI", check_in=DAY, check_out="2027-01-18", guests=2,
+    stay = search.search_stays(db, city=CITY, check_in=DAY, check_out="2027-01-18", guests=2,
                                max_price_per_night_rupees=None, min_rating=None,
                                sort_by="price", limit=1, now=now)["results"][0]
     s = book(db, now, trip_id, stay["quote_id"])
-    acts = search.search_activities(db, city="GOI", date=DAY, participants=2, category=None,
+    acts = search.search_activities(db, city=CITY, date=DAY, participants=2, category=None,
                                     max_price_rupees=None, sort_by="time", limit=20,
                                     now=now)["results"]
     act = acts[-1]                                    # the latest one on the arrival day
