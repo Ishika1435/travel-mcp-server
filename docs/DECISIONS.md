@@ -928,3 +928,50 @@ boolean, and wording that read like machine output.
   `tests/scenarios/test_live_fixes.py` (the warning; the late-arrival and wording cases need
   a controlled clock, so they are unit tests only).
 - The 06:00 line is a fixed rule for sample data, not a hotel's real policy.
+
+## D44 Fix batch 3, from an outside test of the live v0.6.3 server (5 Dec 2026, v0.6.5)
+Builds on D43 (v0.6.4), which already covered late arrivals, the step 1 warning and readable
+times. Where this entry differs, it replaces D43.
+
+**Decision.**
+1. **Late arrivals: 06:00 counts as covered.** A flight landing after midnight up to and
+   including 06:00 IST the morning after check-in uses the previous night's room (00:35, 05:59
+   and 06:00 are covered; 06:01 is not). It is the same rule as "until X includes X" (D42).
+   The live case: IJ319, 15 Mar 22:30 to 16 Mar 00:35. A flight repair option that lands in
+   that window now carries a `note` saying it means a late check-in and the stay is kept, so
+   the user hears it before choosing; after the change the stay is not offered a check-in
+   shift.
+2. **Repair order.** `find_repairs` sorts every step across all open disruptions: flights,
+   then stays, then activities, each by start time. A stay always comes before the activities
+   that depend on it. The live out-of-order case (flight, activity, stay) had the same cause
+   as 4, which is fixed once; the order has its own test anyway.
+3. **A second, different delay is refused.** The same kind and the same `delay_hours` on a
+   booking still returns the original receipt with `duplicate: true`. A different
+   `delay_hours` returns `ok: false`: "This flight is already delayed by 4 hours. A second,
+   different delay cannot be added. Use the existing disruption (dr_…) or reset the trip."
+   An out-of-range `delay_hours` is refused as out of range first.
+4. **Each at-risk item belongs to the disruption that caused it.** An item whose booking is
+   disrupted is the root of its own disruption, so no other disruption assesses it or blames
+   its activities on itself. With a stay unavailable and the flight delayed 2 hours, the
+   activity appears only on the stay disruption's receipt, open-disruption entry and repair
+   step; the delay's `at_risk` is empty.
+5. **The warning's figure comes from `refund_for`.** "This starts within 48 hours: after the
+   first 60 minutes, cancelling refunds only ₹X (50%), and nothing once it has started." With
+   no regret window left on the trip: "…so cancelling now refunds only ₹X (50%)…". Within the
+   hour: full until it starts.
+6. **Wording.**
+   - "about N days" only when more than 72 hours away (D43 used 48); whole hours below.
+   - "just now" instead of "0 minute(s) ago".
+   - Search results say "only 1 seat left", "only 1 room left", "N seats left".
+   - Receipts, summaries and cancellation terms all take refund reasons from `refund_for`
+     and the regret window, so they change together.
+
+**Why.** An outside tester found these on the live server; 1 and 4 gave wrong advice.
+
+**Consequence.**
+- Tests: `tests/unit/test_batch3.py`; updated `test_disruptions.py` (the same delay twice) and
+  `test_live_fixes.py` (72-hour line, the warning's figure).
+- The live S3 scenarios (`tests/scenarios/test_s3_booking.py`) no longer assume seats on
+  9 Mar 2027: they use the first date from then, within 20 days, with a Delhi to Jaipur
+  flight that has enough seats (4 for the rebook test, 2 otherwise). Other trips on the
+  shared server had used up 9 Mar.
