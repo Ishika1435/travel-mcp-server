@@ -202,6 +202,8 @@ def _activity_risk(act: View, root: View, views: dict[str, View],
         return None
     for v in covering:
         if v.state == "broken":
+            if v.item.id != root.item.id:
+                return None  # another disruption broke this stay; it owns this activity
             return f"Its stay ({v.item.label}) is unavailable: the hotel can't honour it."
         if v.item.id in stay_risk:
             return f"Its stay ({v.item.label}) is at risk: {stay_risk[v.item.id]}"
@@ -230,7 +232,8 @@ def _assess(views: dict[str, View], drs: list[Disruption]) -> list[Assessment]:
         watch += [i for i in _children(views, root.item.id) if i not in watch]
         watch = [i for i in watch if i != root.item.id and i in views]
         a = Assessment(d, root, root_state, watch)
-        live = [views[i] for i in watch if views[i].state != "gone"]
+        # A broken item is the root of its own open disruption: that one assesses it.
+        live = [views[i] for i in watch if views[i].state not in ("gone", "broken")]
         stay_risk: dict[str, str] = {}
         for v in sorted((v for v in live if v.item.kind == "stay"), key=lambda v: v.starts_at):
             reason = _stay_risk(v, root, views)
@@ -365,11 +368,22 @@ def _break(session: Session, trip_id: str, booking_id: str, k: str, delay_hours:
             ["Call get_trip_summary to list this trip's bookings and their booking_id",
              "Check the trip_id and booking_id were copied exactly"],
         )
+    if k == "flight_delayed" and delay_hours is not None:
+        check_count(delay_hours, "delay hours", 1, 24)  # a bad value is refused as such first
     mine = session.scalars(select(Disruption).where(
         Disruption.trip_id == trip.id,
         Disruption.details["booking_id"].astext == b.id)).all()
     for d in mine:
         if d.kind == k and (d.repaired_at is None or k == "flight_delayed"):
+            if k == "flight_delayed" and delay_hours is not None and (
+                    delay_hours * 60 != d.details["delay_minutes"]):
+                raise DomainError(
+                    f"This flight is already delayed by {_hours(d.details['delay_minutes'])}. "
+                    "A second, different delay cannot be added. Use the existing disruption "
+                    f"({d.id}) or reset the trip. Nothing was changed.",
+                    ["Call find_repairs(trip_id) to see what the existing delay affects",
+                     "Call reset_demo_data(trip_id) to clear the trip and start again"],
+                )
             return d.details["receipt_id"], True
     blocking = [d for d in mine if d.repaired_at is None
                 and not (d.kind == "flight_delayed" and k == "flight_cancelled")]
@@ -719,10 +733,21 @@ def _step(session: Session, *, trip: Trip, a: Assessment, view: View, role: str,
     opts = [_option(c.offer, q, refund, tot) for c, q in zip(shown, quotes)]
     for i, o in enumerate(opts, start=1):
         o["option"] = i
+    if item.kind == "flight":  # D44: say so when an option means a late check-in
+        stays = [views[i] for i in a.watch if views[i].item.kind == "stay"
+                 and views[i].state == "live" and views[i].item.city_code == item.city_code]
+        for c, o in zip(shown, opts):
+            late = [v for v in stays if is_late_arrival(c.offer.ends_at, v.starts_at)]
+            if late:
+                o["note"] = (f"Lands {ist(c.offer.ends_at)}, after midnight: the room at "
+                             f"{late[0].item.label} for the night of "
+                             f"{day_label(_day(late[0].starts_at))} is still needed and is kept. "
+                             "It means a late check-in; the stay needs no change.")
     options, over_opts = opts[:len(fit)], opts[len(fit):]
 
     step: dict[str, Any] = {
         "item_id": item.id,
+        "_starts": view.starts_at,
         "booking_id": b.id,
         "kind": item.kind,
         "what": item.label,
@@ -840,7 +865,13 @@ def find_repairs(session: Session, trip_id: str, now: datetime) -> dict[str, Any
             steps.append(_step(session, trip=trip, a=a, view=view, role=role, why=why,
                                views=views, assessments=assessments, held=held, tot=tot,
                                now=now))
+    # The promised order across every open disruption: the disrupted flight first, then
+    # stays, then activities, each by start time. A stay always comes before the activities
+    # that depend on it.
+    rank = {"flight": 0, "stay": 1, "activity": 2}
+    steps.sort(key=lambda s: (rank[s["kind"]], s["_starts"]))
     for i, s in enumerate(steps, start=1):
+        del s["_starts"]
         s["step"] = i
     quote_mod.purge_expired(session, now)
 
