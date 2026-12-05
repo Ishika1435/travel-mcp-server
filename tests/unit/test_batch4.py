@@ -56,8 +56,8 @@ def test_budget_flip_and_explanation_from_real_figures():
     assert ranked[0].score == pytest.approx(50.0) and ranked[1].score == pytest.approx(50.0)
     wins = compare.runner_up_wins_if([a, b], "balanced", remaining)
     assert wins.startswith("The runner-up wins if you can spend ₹500 more")
-    assert "if the earliest time matters most (it costs ₹1,000 more, starts 6 h earlier, " \
-           "is rated 4.8 against 4)" in wins
+    assert "if the earliest time matters most, or if rating matters most (it costs ₹1,000 " \
+           "more, starts 6 h earlier, is rated 4.8 against 4)" in wins       # D47: once
     text = compare.explanation(ranked[0], [a, b], wins)
     assert text.startswith("Spice walk is the best pick: cheapest at ₹1,000 and within the "
                            "remaining budget. The runner-up wins if you can spend ₹500 more")
@@ -122,7 +122,8 @@ def test_compare_ranks_reads_only_and_is_repeatable(db, now):
     assert compare.compare(db, **args) == out
     assert out["ok"] and out["kind"] == "flight" and out["priority"] == "balanced"
     scores = [r["score"] for r in out["ranked"]]
-    assert scores == sorted(scores, reverse=True) and len(scores) == 4
+    assert len(scores) == 4 and scores[1:] == sorted(scores[1:], reverse=True)
+    assert not any(f.startswith("lands at") for f in out["ranked"][0]["flags"])  # D47
     assert set(out["ranked"][0]["breakdown"]) == {"price", "time", "budget"}
     assert out["best"]["quote_id"] == out["ranked"][0]["quote_id"]
     assert out["runner_up"]["quote_id"] == out["ranked"][1]["quote_id"]
