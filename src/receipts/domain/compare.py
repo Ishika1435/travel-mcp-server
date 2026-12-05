@@ -13,12 +13,19 @@ The score is deterministic (same input, same output):
   score = sum(weight x component score), with the priority's weights below rescaled so the
   weights of the components that exist for the kind sum to 1.
   Ties go to the lower price, then to the order the quote_ids were given.
+
+Late-arrival rule (D47): when the top-scoring option is a flight landing 00:00 to 06:00 IST and
+the priority is not 'cheapest', the highest-scoring option without a late arrival that fits the
+remaining budget and costs at most LATE_GAP_PCT (30%) more goes first instead. Scores are not
+changed; only the order is. Under 'cheapest' the cheapest still goes first, with the warning in
+the first sentence of the explanation.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from fractions import Fraction
 from typing import Any
 
 from sqlalchemy import select
@@ -43,13 +50,20 @@ PRIORITIES = tuple(WEIGHTS)
 COMPONENTS = {"flight": ("price", "time", "budget"),
               "stay": ("price", "rating", "budget"),
               "activity": ("price", "time", "rating", "budget")}
+# The component each priority is about. A priority whose component the kind lacks (rating for
+# flights, time for stays) is never offered as a condition (D47).
+FOCUS = {"cheapest": "price", "earliest": "time", "best_rated": "rating", "balanced": None}
+LATE_GAP_PCT = 30
 MIN_OPTIONS, MAX_OPTIONS = 2, 5
 HOW_SCORED = (
     "Each option gets 0-100 per component, scaled across the options compared: price "
     "(cheapest 100), time (earliest arrival or start 100; a flight landing 00:00-06:00 scores "
     "0), rating (highest 100), budget (100 if it fits the remaining budget, else 0). Equal "
     "values all score 100. The score is the weighted sum, with the priority's weights rescaled "
-    "to the components this kind has. Ties go to the lower price, then the order given.")
+    "to the components this kind has. Ties go to the lower price, then the order given. Unless "
+    "the priority is 'cheapest', a flight landing 00:00-06:00 does not go first when an option "
+    "without a late arrival fits the budget and costs at most 30% more; that option goes first "
+    "and the scores stay as they are.")
 
 
 @dataclass
@@ -169,6 +183,37 @@ def rank(opts: list[Option], priority: str, remaining: int, *,
     return sorted(scored, key=lambda o: (-o.score, o.price, o.index))
 
 
+def applies(priority: str, kind: str) -> bool:
+    """Whether a priority means anything for this kind (flights have no rating, stays no
+    time)."""
+    return FOCUS[priority] is None or FOCUS[priority] in COMPONENTS[kind]
+
+
+def _late_swap(ranked: list[Option], priority: str, remaining: int) -> Option | None:
+    """The option that goes first instead of a late-arrival flight, if the rule applies."""
+    top = ranked[0]
+    if priority == "cheapest" or not top.late:
+        return None
+    return next((o for o in ranked[1:] if not o.late and o.price <= remaining
+                 and o.price * 100 <= top.price * (100 + LATE_GAP_PCT)), None)
+
+
+def choose(opts: list[Option], priority: str, remaining: int, *,
+           late_penalty: bool = True) -> list[Option]:
+    """The final order: rank by score, then the late-arrival rule (D47). With
+    late_penalty=False (arriving after midnight is fine) neither the time penalty nor the rule
+    applies."""
+    ranked = rank(opts, priority, remaining, late_penalty=late_penalty)
+    swap = _late_swap(ranked, priority, remaining) if late_penalty else None
+    if swap is None:
+        return ranked
+    return [swap] + [o for o in ranked if o.quote_id != swap.quote_id]
+
+
+def _pct(part: int, whole: int) -> int:
+    return int((Fraction(part * 100, whole) + Fraction(1, 2)) // 1)
+
+
 # --- words ---------------------------------------------------------------------------
 
 
@@ -202,25 +247,35 @@ def _versus(r: Option, b: Option) -> str:
 
 PRIORITY_WORDS = {"cheapest": "price matters most",
                   "earliest": "the earliest time matters most",
-                  "best_rated": "rating matters most",
-                  "balanced": "you weigh price, time and rating together"}
+                  "best_rated": "rating matters most"}
+
+
+def priority_words(priority: str, kind: str) -> str:
+    if priority != "balanced":
+        return PRIORITY_WORDS[priority]
+    parts = [c for c in ("price", "time", "rating") if c in COMPONENTS[kind]]
+    return "you weigh " + ", ".join(parts[:-1]) + " and " + parts[-1] + " together"
 
 
 def runner_up_wins_if(opts: list[Option], priority: str, remaining: int) -> str:
-    ranked = rank(opts, priority, remaining)
+    kind = opts[0].kind
+    ranked = choose(opts, priority, remaining)
     best, runner = ranked[0], ranked[1]
     ifs: list[str] = []
     if runner.price > remaining:
         extra = runner.price - remaining
-        if rank(opts, priority, remaining + extra)[0].quote_id == runner.quote_id:
+        if choose(opts, priority, remaining + extra)[0].quote_id == runner.quote_id:
             ifs.append(f"if you can spend {inr(extra)} more")
-    if runner.late and rank(opts, priority, remaining, late_penalty=False)[0].quote_id == \
+    if runner.late and choose(opts, priority, remaining, late_penalty=False)[0].quote_id == \
             runner.quote_id:
         ifs.append(f"if arriving after midnight is fine (it lands at {ist_time(runner.ends)})")
-    for p in PRIORITIES:
-        if p != priority and rank(opts, p, remaining)[0].quote_id == runner.quote_id:
-            vs = _versus(runner, best)
-            ifs.append(f"if {PRIORITY_WORDS[p]}" + (f" ({vs})" if vs else ""))
+    flips = [f"if {priority_words(p, kind)}" for p in PRIORITIES
+             if p != priority and applies(p, kind)
+             and choose(opts, p, remaining)[0].quote_id == runner.quote_id]
+    if flips:
+        vs = _versus(runner, best)
+        flips[-1] += f" ({vs})" if vs else ""     # the same figures once, after the last
+        ifs += flips
     if not ifs:
         return ("The runner-up doesn't win under any priority, even with more budget"
                 + (f": {_versus(runner, best)}." if _versus(runner, best) else "."))
@@ -239,10 +294,14 @@ def _flags(o: Option) -> list[str]:
 def _why_best(best: Option, opts: list[Option]) -> str:
     others = [o for o in opts if o.quote_id != best.quote_id]
     reasons = []
+    on_time = [o for o in others if not o.late]
     if all(best.price < o.price for o in others):
         reasons.append(f"cheapest at {inr(best.price)}")
     elif all(best.price <= o.price for o in others):
         reasons.append(f"joint cheapest at {inr(best.price)}")
+    elif not best.late and len(on_time) < len(others) and \
+            all(best.price < o.price for o in on_time):
+        reasons.append(f"the cheapest without a late arrival at {inr(best.price)}")
     if best.kind != "stay":
         t = (lambda o: o.ends) if best.kind == "flight" else (lambda o: o.starts)
         if all(t(best) < t(o) for o in others):
@@ -262,11 +321,31 @@ def _why_best(best: Option, opts: list[Option]) -> str:
     return " and ".join([", ".join(reasons[:-1]), reasons[-1]] if len(reasons) > 1 else reasons)
 
 
-def explanation(best: Option, opts: list[Option], wins_if: str) -> str:
-    s = f"{best.name} is the best pick: {_why_best(best, opts)}."
-    for f in _flags(best):
-        s += f" Note: it {f}." if f.startswith("lands") else f" Note: it is {f}."
-    return s + " " + wins_if
+def explanation(best: Option, opts: list[Option], wins_if: str, *,
+                passed_over: Option | None = None, priority: str = "balanced",
+                remaining: int | None = None) -> str:
+    """One plain paragraph from the real figures. A late arrival of the best option is in the
+    first sentence; an option passed over by the late-arrival rule is named with the real
+    price gap."""
+    s = f"{best.name} is the best pick: {_why_best(best, opts)}"
+    if best.late:
+        s += f", but it lands at {ist_time(best.ends)} and needs a late check-in"
+    s += "."
+    if passed_over is not None:
+        gap = best.price - passed_over.price
+        s += (f" {passed_over.name} is {inr(gap)} cheaper but lands at "
+              f"{ist_time(passed_over.ends)} and needs a late check-in, so {best.name} goes "
+              f"first at {_pct(gap, passed_over.price)}% more.")
+    elif best.late and priority != "cheapest" and remaining is not None:
+        alt = min((o for o in opts if not o.late and o.price <= remaining),
+                  key=lambda o: (o.price, o.index), default=None)
+        if alt is not None:
+            gap = alt.price - best.price
+            s += (f" The cheapest option without a late arrival, {alt.name}, costs {inr(gap)} "
+                  f"more ({_pct(gap, best.price)}%), above the {LATE_GAP_PCT}% limit.")
+    if best.over_by > 0:
+        s += f" Note: it is over the remaining budget by {inr(best.over_by)}."
+    return " ".join((s + " " + wins_if).split())
 
 
 # --- the tool ------------------------------------------------------------------------
@@ -282,7 +361,9 @@ def compare(session: Session, *, trip_id: str, quote_ids: Any, priority: str | N
     for o in opts:
         o.late = o.kind == "flight" and lands_after_midnight(o.ends)
         o.over_by = max(0, o.price - remaining)
-    ranked = rank(opts, pr, remaining)
+    by_score = rank(opts, pr, remaining)
+    ranked = choose(opts, pr, remaining)
+    passed_over = by_score[0] if ranked[0].quote_id != by_score[0].quote_id else None
     w = weights_for(opts[0].kind, pr)
     wins_if = runner_up_wins_if(opts, pr, remaining)
     best, runner = ranked[0], ranked[1]
@@ -312,7 +393,8 @@ def compare(session: Session, *, trip_id: str, quote_ids: Any, priority: str | N
         "best": {"quote_id": best.quote_id, "what": best.what},
         "runner_up": {"quote_id": runner.quote_id, "what": runner.what},
         "runner_up_wins_if": wins_if,
-        "explanation": explanation(best, opts, wins_if),
+        "explanation": explanation(best, opts, wins_if, passed_over=passed_over, priority=pr,
+                                   remaining=remaining),
         "how_scored": HOW_SCORED,
         "next_step": (
             "Read the explanation to the user as it is, with each option's flags, and say why "
