@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from receipts.domain import receipts as rc
 from receipts.domain.cities import BY_CODE, resolve_city
-from receipts.domain.formatting import check_count, inr, ist
+from receipts.domain.formatting import check_count, inr, ist, item_times
 from receipts.domain.ledger import totals
 from receipts.errors import DomainError
 from receipts.models import Booking, LedgerEntry, Receipt, Trip, TripItem
@@ -94,9 +94,22 @@ def create(session: Session, *, budget_rupees: float, travellers: int, home_city
     return receipt_id
 
 
-def _when(item: TripItem) -> str:
-    start, end = ist(item.starts_at), ist(item.ends_at)
+def _when(item: TripItem, origin_code: str | None = None) -> str:
+    start, end = item_times(item.starts_at, item.ends_at, item.kind, item.city_code, origin_code)
     return f"{start} to {end}"
+
+
+def _flight_origins(session: Session, booking_ids: list[str]) -> dict[str, str]:
+    """booking_id -> origin city of its flight, in one query (local departure times, D49)."""
+    from receipts.models import BookingLine, Inventory
+
+    if not booking_ids:
+        return {}
+    return dict(session.execute(
+        select(BookingLine.booking_id, Inventory.origin_code)
+        .join(Inventory, Inventory.id == BookingLine.inventory_id)
+        .where(BookingLine.booking_id.in_(booking_ids), Inventory.origin_code.is_not(None))
+        .distinct()).all())
 
 
 def summary(session: Session, trip_id: str, now: datetime | None = None) -> dict[str, Any]:
@@ -117,6 +130,7 @@ def summary(session: Session, trip_id: str, now: datetime | None = None) -> dict
         .where(TripItem.trip_id == t.id)
         .order_by(TripItem.starts_at)
     ).all()
+    origins = _flight_origins(session, [b.id for i, b, _ in rows if b and i.kind == "flight"])
     items = []
     for item, booking, receipt_id in rows:
         entry = {
@@ -124,7 +138,7 @@ def summary(session: Session, trip_id: str, now: datetime | None = None) -> dict
             "kind": item.kind,
             "what": item.label,
             "city": BY_CODE[item.city_code].name,
-            "when": _when(item),
+            "when": _when(item, origins.get(booking.id) if booking else None),
             "status": item.status,
             "booking_id": booking.id if booking else None,
             "amount": inr(booking.total_paise) if booking else None,

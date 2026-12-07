@@ -17,12 +17,19 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 
+from pathlib import Path
+
 from sqlalchemy import delete, func, insert, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from receipts.config import IST, WINDOW_END, WINDOW_START
-from receipts.domain.cities import BY_CODE, CITIES, CityInfo, distance_km, routes
-from receipts.models import Booking, City, Inventory, Quote, QuoteLine, SeedMeta
+from receipts.domain.cities import (
+    CITIES, LEGACY_CITIES, PLACES_CSV, CityInfo, distance_km, routes,
+)
+from receipts.models import (
+    Booking, City, Inventory, InventoryScope, Quote, QuoteLine, SeedMeta,
+)
 
 log = logging.getLogger("receipts.seed")
 
@@ -176,8 +183,9 @@ def _row(**kw: Any) -> dict[str, Any]:
     return kw
 
 
-def _flights() -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
+def legacy_flight_defs() -> list[dict[str, Any]]:
+    """One entry per scheduled legacy flight (route, slot, airline, number)."""
+    defs: list[dict[str, Any]] = []
     for idx, (o, d) in enumerate(routes()):
         km = distance_km(o, d)
         duration = int(round((35 + km / 12.5) / 5) * 5)
@@ -187,35 +195,45 @@ def _flights() -> list[dict[str, Any]]:
         slots = sorted(r_route.sample(DEPARTURE_SLOTS, n_slots))
         for s_idx, dep in enumerate(slots):
             code, airline = AIRLINES[r_route.randrange(len(AIRLINES))]
-            flight_no = f"{code}{100 + idx * 8 + s_idx}"
-            odd_hour = dep.hour < 7 or dep.hour >= 21
-            for day in _days(WINDOW_START, WINDOW_END):
-                r = _rng("F", flight_no, day.isoformat())
-                fare = base * season_factor(day, d.code) * r.uniform(0.85, 1.3)
-                fare *= 0.9 if odd_hour else 1.0
-                rupees = max(1499, int(round(fare)))
-                start = _at(day, dep)
-                rows.append(_row(
-                    id=f"FL-{flight_no}-{day:%Y%m%d}",
-                    kind="flight",
-                    product_code=flight_no,
-                    title=f"{airline} {flight_no}",
-                    city_code=d.code,
-                    origin_code=o.code,
-                    starts_at=start,
-                    ends_at=start + timedelta(minutes=duration),
-                    price_paise=rupees * 100,
-                    capacity_total=_capacity(r, 18, 60),
-                    attrs={
-                        "airline": airline,
-                        "flight_no": flight_no,
-                        "duration_min": duration,
-                        "stops": 0,
-                        "cabin": "economy",
-                        "checked_bag_kg": 15,
-                    },
-                ))
-    return rows
+            defs.append({"o": o, "d": d, "duration": duration, "base": base, "dep": dep,
+                         "airline": airline, "flight_no": f"{code}{100 + idx * 8 + s_idx}",
+                         "odd_hour": dep.hour < 7 or dep.hour >= 21})
+    return defs
+
+
+def legacy_flight_row(fd: dict[str, Any], day: date, provider: str = "synthetic") -> dict[str, Any]:
+    flight_no, d = fd["flight_no"], fd["d"]
+    r = _rng("F", flight_no, day.isoformat())
+    fare = fd["base"] * season_factor(day, d.code) * r.uniform(0.85, 1.3)
+    fare *= 0.9 if fd["odd_hour"] else 1.0
+    rupees = max(1499, int(round(fare)))
+    start = _at(day, fd["dep"])
+    return _row(
+        id=f"FL-{flight_no}-{day:%Y%m%d}",
+        kind="flight",
+        provider=provider,
+        product_code=flight_no,
+        title=f"{fd['airline']} {flight_no}",
+        city_code=d.code,
+        origin_code=fd["o"].code,
+        starts_at=start,
+        ends_at=start + timedelta(minutes=fd["duration"]),
+        price_paise=rupees * 100,
+        capacity_total=_capacity(r, 18, 60),
+        attrs={
+            "airline": fd["airline"],
+            "flight_no": flight_no,
+            "duration_min": fd["duration"],
+            "stops": 0,
+            "cabin": "economy",
+            "checked_bag_kg": 15,
+        },
+    )
+
+
+def _flights() -> list[dict[str, Any]]:
+    days = _days(WINDOW_START, WINDOW_END)
+    return [legacy_flight_row(fd, day) for fd in legacy_flight_defs() for day in days]
 
 
 def _hotels(city: CityInfo) -> list[dict[str, Any]]:
@@ -239,72 +257,80 @@ def _hotels(city: CityInfo) -> list[dict[str, Any]]:
     return hotels
 
 
+def legacy_stay_row(city: CityInfo, h: dict[str, Any], night: date,
+                    provider: str = "synthetic") -> dict[str, Any]:
+    code = f"{city.code}-H{h['n']}"
+    r = _rng("S", code, night.isoformat())
+    rupees = int(round(h["base"] * season_factor(night, city.code) * r.uniform(0.92, 1.12)))
+    return _row(
+        id=f"ST-{code}-{night:%Y%m%d}",
+        kind="stay",
+        provider=provider,
+        product_code=code,
+        title=h["name"],
+        city_code=city.code,
+        starts_at=_at(night, time(14, 0)),
+        ends_at=_at(night + timedelta(days=1), time(11, 0)),
+        price_paise=rupees * 100,
+        capacity_total=_capacity(r, 4, 12),
+        rating=h["rating"],
+        attrs={
+            "hotel": h["name"],
+            "tier": h["tier"],
+            "area": h["area"],
+            "amenities": h["amenities"],
+            "breakfast_included": h["breakfast"],
+            "room_type": "double room",
+            "max_guests_per_room": 2,
+        },
+    )
+
+
 def _stays() -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
     nights = _days(WINDOW_START, WINDOW_END - timedelta(days=1))  # check-out up to WINDOW_END
-    for city in CITIES:
-        for h in _hotels(city):
-            code = f"{city.code}-H{h['n']}"
-            for night in nights:
-                r = _rng("S", code, night.isoformat())
-                rupees = int(round(h["base"] * season_factor(night, city.code) * r.uniform(0.92, 1.12)))
-                rows.append(_row(
-                    id=f"ST-{code}-{night:%Y%m%d}",
-                    kind="stay",
-                    product_code=code,
-                    title=h["name"],
-                    city_code=city.code,
-                    starts_at=_at(night, time(14, 0)),
-                    ends_at=_at(night + timedelta(days=1), time(11, 0)),
-                    price_paise=rupees * 100,
-                    capacity_total=_capacity(r, 4, 12),
-                    rating=h["rating"],
-                    attrs={
-                        "hotel": h["name"],
-                        "tier": h["tier"],
-                        "area": h["area"],
-                        "amenities": h["amenities"],
-                        "breakfast_included": h["breakfast"],
-                        "room_type": "double room",
-                        "max_guests_per_room": 2,
-                    },
-                ))
+    return [legacy_stay_row(city, h, night)
+            for city in LEGACY_CITIES for h in _hotels(city) for night in nights]
+
+
+def legacy_activity_rows(city: CityInfo, day: date,
+                         provider: str = "synthetic") -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for n, (name, category, minutes, base, starts, closed) in enumerate(
+        ACTIVITIES[city.code], start=1
+    ):
+        code = f"{city.code}-A{n}"
+        if closed is not None and day.weekday() == closed:
+            continue
+        rating = Decimal(str(round(_rng("A-rating", code).uniform(4.0, 4.9), 1)))
+        for st in starts:
+            r = _rng("A", code, day.isoformat(), st.strftime("%H%M"))
+            rupees = int(round(base * season_factor(day, city.code) * r.uniform(0.95, 1.1)))
+            start = _at(day, st)
+            rows.append(_row(
+                id=f"AC-{code}-{day:%Y%m%d}-{st:%H%M}",
+                kind="activity",
+                provider=provider,
+                product_code=code,
+                title=name,
+                city_code=city.code,
+                starts_at=start,
+                ends_at=start + timedelta(minutes=minutes),
+                price_paise=rupees * 100,
+                capacity_total=_capacity(r, 10, 30),
+                rating=rating,
+                attrs={
+                    "category": category,
+                    "duration_min": minutes,
+                    "meeting_point": f"{city.name} city centre (details on booking)",
+                },
+            ))
     return rows
 
 
 def _activities() -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for city in CITIES:
-        for n, (name, category, minutes, base, starts, closed) in enumerate(
-            ACTIVITIES[city.code], start=1
-        ):
-            code = f"{city.code}-A{n}"
-            rating = Decimal(str(round(_rng("A-rating", code).uniform(4.0, 4.9), 1)))
-            for day in _days(WINDOW_START, WINDOW_END):
-                if closed is not None and day.weekday() == closed:
-                    continue
-                for st in starts:
-                    r = _rng("A", code, day.isoformat(), st.strftime("%H%M"))
-                    rupees = int(round(base * season_factor(day, city.code) * r.uniform(0.95, 1.1)))
-                    start = _at(day, st)
-                    rows.append(_row(
-                        id=f"AC-{code}-{day:%Y%m%d}-{st:%H%M}",
-                        kind="activity",
-                        product_code=code,
-                        title=name,
-                        city_code=city.code,
-                        starts_at=start,
-                        ends_at=start + timedelta(minutes=minutes),
-                        price_paise=rupees * 100,
-                        capacity_total=_capacity(r, 10, 30),
-                        rating=rating,
-                        attrs={
-                            "category": category,
-                            "duration_min": minutes,
-                            "meeting_point": f"{city.name} city centre (details on booking)",
-                        },
-                    ))
-    return rows
+    days = _days(WINDOW_START, WINDOW_END)
+    return [row for city in LEGACY_CITIES for day in days
+            for row in legacy_activity_rows(city, day)]
 
 
 def generate() -> list[dict[str, Any]]:
@@ -337,9 +363,11 @@ def checksum(rows: list[dict[str, Any]]) -> str:
 
 
 def db_checksum(session: Session) -> str:
-    """Checksum of what is actually in the inventory table."""
+    """Checksum of the legacy seed rows actually in the inventory table. Rows generated
+    on demand (provider 'synthetic-g', D49) are not part of the seed."""
     cols = [getattr(Inventory, f) for f in FINGERPRINT_FIELDS]
-    result = session.execute(select(*cols).order_by(Inventory.id))
+    result = session.execute(select(*cols).where(Inventory.provider == "synthetic")
+                             .order_by(Inventory.id))
     return checksum([dict(r._mapping) for r in result])
 
 
@@ -352,29 +380,69 @@ def _set_meta(session: Session, key: str, value: str) -> None:
         session.add(SeedMeta(key=key, value=value))
 
 
+def _source_tag() -> str:
+    """A fingerprint of the code and data the seed is built from. When it matches the
+    stored one, startup skips regenerating ~31.5k rows just to compare checksums (D48)."""
+    h = hashlib.sha256(Path(__file__).read_bytes())
+    h.update(repr(LEGACY_CITIES).encode())
+    h.update(SEED_VERSION.encode())
+    return h.hexdigest()
+
+
+def _places_tag() -> str:
+    return hashlib.sha256(PLACES_CSV.read_bytes() + repr(LEGACY_CITIES).encode()).hexdigest()
+
+
+def _city_row(c: CityInfo) -> dict[str, Any]:
+    return {"code": c.code, "name": c.name, "state": c.state, "lat": c.lat, "lon": c.lon,
+            "country": c.country, "country_code": c.country_code, "tz": c.tz, "tier": c.tier}
+
+
+def sync_cities(session: Session, force: bool = False) -> bool:
+    """Upsert every city in places.csv (D49). Cities are never deleted: inventory and
+    trips point at them. Skipped when the stored places tag already matches."""
+    tag = _places_tag()
+    meta = session.get(SeedMeta, "places_tag")
+    if not force and meta is not None and meta.value == tag:
+        return False
+    stmt = pg_insert(City).values([_city_row(c) for c in CITIES])
+    cols = ("name", "state", "lat", "lon", "country", "country_code", "tz", "tier")
+    session.execute(stmt.on_conflict_do_update(
+        index_elements=[City.code], set_={k: stmt.excluded[k] for k in cols}))
+    _set_meta(session, "places_tag", tag)
+    session.flush()
+    return True
+
+
 def load(session: Session, rows: list[dict[str, Any]]) -> None:
-    """Replace cities and inventory with `rows`. Callers make sure no bookings exist."""
+    """Replace the inventory with `rows`; upsert cities. Callers make sure no bookings exist.
+    Generated inventory goes too: it is regenerated, identically, on the next search."""
     session.execute(delete(QuoteLine))
     session.execute(delete(Quote))
     session.execute(delete(Inventory))
-    session.execute(delete(City))
-    session.execute(insert(City), [
-        {"code": c.code, "name": c.name, "state": c.state, "lat": c.lat, "lon": c.lon}
-        for c in CITIES
-    ])
+    session.execute(delete(InventoryScope))
+    sync_cities(session, force=True)
     for i in range(0, len(rows), 2000):
         session.execute(insert(Inventory), rows[i:i + 2000])
     _set_meta(session, "inventory_checksum", checksum(rows))
     _set_meta(session, "seed_version", SEED_VERSION)
     _set_meta(session, "row_count", str(len(rows)))
+    _set_meta(session, "seed_source", _source_tag())
     session.flush()
 
 
 def seed_if_needed(session: Session) -> dict[str, Any]:
+    sync_cities(session)
+    source = session.get(SeedMeta, "seed_source")
+    meta = session.get(SeedMeta, "inventory_checksum")
+    if source is not None and meta is not None and source.value == _source_tag():
+        count = session.get(SeedMeta, "row_count")
+        return {"action": "skipped", "rows": int(count.value) if count else 0,
+                "checksum": meta.value, "fast": True}
     rows = generate()
     want = checksum(rows)
-    meta = session.get(SeedMeta, "inventory_checksum")
     if meta is not None and meta.value == want:
+        _set_meta(session, "seed_source", _source_tag())
         return {"action": "skipped", "rows": len(rows), "checksum": want}
     if session.scalar(select(func.count()).select_from(Booking)):
         log.warning("seed changed but bookings exist; keeping current inventory. "

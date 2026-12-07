@@ -114,3 +114,15 @@ repaired with a diff; open the ledger and verify a receipt; show the honesty sco
 - [ ] Deck and 3-minute demo video finished before the Google Form arrives
 - [ ] Every repo shared with tech@seedglobaleducation.com
 - [ ] Mentor call booked and attended
+
+## Mentor feedback round (7-8 Dec 2026, v0.8.0 to v0.9.0)
+- [x] Measure latency; brief replies; keep-alive (D48, D50)
+- [x] Global places and generated inventory; local times (D49, D54)
+- [x] plan_trip, destination_info, transfers both ways (D52, D54, D57)
+- [x] Fixes from manual testing: stay date change, false warning, quote refresh, price labels (D53)
+- [x] book_trip / cancel_trip with one preview and one yes; get_itinerary; recommended repair plan (D55)
+- [x] Indicative US$/€/£; local cancellation deadlines (D56)
+- [x] Confirmation emails with consent, caps and resend (D51, D57)
+- [ ] Manual customer journey and a real Brevo email to our own inbox
+- [ ] Approve commit, push, merge and deploy (migration 0003 runs on startup)
+- [ ] After deploy: bench `--flow search` against Render, honesty check against CI

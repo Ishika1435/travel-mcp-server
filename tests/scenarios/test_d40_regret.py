@@ -70,7 +70,9 @@ async def test_confirm_book_and_regret_cancel(mcp_url):
         stay_booked = await call(client, "book_item", {
             **stay_args, "confirmation_id": stay_first["confirmation_id"]})
         assert stay_booked["ok"] and stay_booked["duplicate"] is False, stay_booked
-        assert "trip total is now" in stay_booked["since_confirmation"]
+        # D53: the user's own flight booking is not a surprise: a note, not a warning.
+        assert "since_confirmation" not in stay_booked
+        assert "includes the other bookings" in stay_booked["trip_total_note"]
 
         summary = await call(client, "get_trip_summary", {"trip_id": trip_id})
         assert summary["item_count"] == 2

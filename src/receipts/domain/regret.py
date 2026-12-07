@@ -124,7 +124,20 @@ def new_booking_terms(session: Session, trip_id: str, inv_ids: list[str], total_
         refund = regret_refund(total_paise, now, now)
         basis = "regret window: full refund within 60 minutes of booking"
     return full_terms(total_paise, starts_at, now, regret_until=w.until, regret_note=w.note,
-                      refund=refund, basis_text=basis)
+                      refund=refund, basis_text=basis, tz=start_tz(session, inv_ids))
+
+
+def start_tz(session: Session, inv_ids: list[str]) -> str:
+    """Where an item starts: a flight's origin, otherwise its city (D56)."""
+    from receipts.domain.cities import BY_CODE
+    from receipts.models import Inventory
+
+    row = session.execute(select(Inventory.city_code, Inventory.origin_code)
+                          .where(Inventory.id.in_(inv_ids)).order_by(Inventory.starts_at)
+                          .limit(1)).first()
+    code = (row.origin_code or row.city_code) if row else None
+    c = BY_CODE.get(code or "")
+    return c.tz if c else "Asia/Kolkata"
 
 
 def booking_terms(session: Session, booking: Booking, item: TripItem,
@@ -140,9 +153,12 @@ def booking_terms(session: Session, booking: Booking, item: TripItem,
     if w.until is not None:
         note += (" The window has ended." if now > w.until else
                  f" {left} of {REGRET_MAX_PER_TRIP} regret-window refunds left on this trip.")
+    inv_ids = list(session.scalars(select(BookingLine.inventory_id)
+                                   .where(BookingLine.booking_id == booking.id)))
     out = full_terms(int(booking.total_paise), item.starts_at, now, regret_until=until,
                      regret_note=note, refund=refund,
-                     basis_text=f"If cancelled now: {basis['text']}")
+                     basis_text=f"If cancelled now: {basis['text']}",
+                     tz=start_tz(session, inv_ids))
     if basis["type"] in ("provider_disruption", "provider_delay", "knock_on"):
         out["free_cancellation_until"] = (f"while disruption {basis['disruption_id']} is "
                                           "unrepaired")

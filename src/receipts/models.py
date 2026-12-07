@@ -65,11 +65,27 @@ class SeedMeta(Base):
 
 class City(Base):
     __tablename__ = "cities"
+    # D49: names repeat across countries (Barcelona, Santiago), so the pair is unique.
+    __table_args__ = (UniqueConstraint("name", "country_code"),)
     code: Mapped[str] = mapped_column(String(3), primary_key=True)
-    name: Mapped[str] = mapped_column(String(40), unique=True)
-    state: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(60))
+    state: Mapped[str] = mapped_column(String(60))
     lat: Mapped[float] = mapped_column(Float)
     lon: Mapped[float] = mapped_column(Float)
+    country: Mapped[str] = mapped_column(String(60), server_default="India")
+    country_code: Mapped[str] = mapped_column(String(2), server_default="IN")
+    tz: Mapped[str] = mapped_column(String(40), server_default="Asia/Kolkata")
+    tier: Mapped[str] = mapped_column(String(10), server_default="major")
+
+
+class InventoryScope(Base):
+    """D49: one row per generated slice of inventory (a route-day, a city-night or a
+    city-day). Its rows are written once, deterministically, and never changed."""
+    __tablename__ = "inventory_scopes"
+    scope: Mapped[str] = mapped_column(String(60), primary_key=True)
+    gen_version: Mapped[int] = mapped_column(Integer)
+    rows: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = _ts(default_now=True)
 
 
 class Inventory(Base):
@@ -157,6 +173,7 @@ class Booking(Base):
         CheckConstraint(KINDS, name="kind"),
         UniqueConstraint("trip_id", "quote_id"),  # D10 idempotency
         Index(None, "trip_id"),
+        Index(None, "quote_id"),  # D48: the expired-quote purge looks bookings up by quote
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     trip_id: Mapped[str] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"))
@@ -189,6 +206,7 @@ class TripItem(Base):
         ),
         Index(None, "trip_id"),
         Index(None, "depends_on"),
+        Index(None, "booking_id"),  # D48
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     trip_id: Mapped[str] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"))
@@ -210,6 +228,7 @@ class Receipt(Base):
     __table_args__ = (
         UniqueConstraint("trip_id", "seq"),
         UniqueConstraint("hash"),
+        Index(None, "booking_id"),  # D48: receipt of a booking (summary, regret window)
     )
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     trip_id: Mapped[str] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"))
@@ -251,6 +270,7 @@ class LedgerEntry(Base):
         CheckConstraint("entry_type IN ('charge','refund')", name="entry_type"),
         CheckConstraint("amount_paise > 0", name="amount_positive"),
         Index(None, "trip_id"),
+        Index(None, "receipt_id"),  # D48: ledger_snapshot of one receipt
     )
     id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
     trip_id: Mapped[str] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"))
@@ -277,3 +297,47 @@ class Disruption(Base):
     repair_summary: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = _ts(default_now=True)
     repaired_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+# --- booking confirmation email (D51) ---------------------------------------------------
+
+
+class TripContact(Base):
+    """An email address the customer consented to for this trip's confirmations. Never part
+    of a receipt; deleted with the trip, on reset, or when consent is withdrawn."""
+    __tablename__ = "trip_contacts"
+    trip_id: Mapped[str] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"),
+                                         primary_key=True)
+    email: Mapped[str] = mapped_column(String(254))
+    email_hash: Mapped[str] = mapped_column(String(64))
+    consent_at: Mapped[datetime] = _ts()
+    consent_version: Mapped[str] = mapped_column(String(20))
+    addresses_used: Mapped[int] = mapped_column(Integer, server_default="1")
+    created_at: Mapped[datetime] = _ts(default_now=True)
+
+
+class EmailOutbox(Base):
+    """One confirmation per receipt and template, queued in the same transaction as the
+    booking and sent after commit by the worker."""
+    __tablename__ = "email_outbox"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('queued','sending','sent','failed','skipped','logged')", name="status"),
+        UniqueConstraint("receipt_id", "template"),
+        Index(None, "status", "next_attempt_at"),
+        Index(None, "email_hash", "created_at"),
+        Index(None, "trip_id"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, Identity(), primary_key=True)
+    trip_id: Mapped[str] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"))
+    receipt_id: Mapped[str] = mapped_column(ForeignKey("receipts.id", ondelete="CASCADE"))
+    template: Mapped[str] = mapped_column(String(20))
+    to_email: Mapped[str] = mapped_column(String(254))
+    email_hash: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(12), server_default="queued")
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    next_attempt_at: Mapped[datetime] = _ts(default_now=True)
+    last_error: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    provider_message_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = _ts(default_now=True)
+    sent_at: Mapped[datetime | None] = _ts(nullable=True)

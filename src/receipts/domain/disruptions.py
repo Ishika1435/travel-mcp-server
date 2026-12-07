@@ -21,13 +21,13 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from receipts.config import IST, WINDOW_END, WINDOW_START
+from receipts.config import IST
 from receipts.domain import itinerary, trips
 from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain.cities import BY_CODE
 from receipts.domain.formatting import (
-    check_choice, check_count, day_label, inr, ist, ist_time,
+    check_choice, check_count, day_label, horizon_end, inr, ist, ist_time,
 )
 from receipts.domain.itinerary import first_night, is_late_arrival, lands_for_stay
 from receipts.domain.inventory import Offer, SyntheticProvider
@@ -541,7 +541,8 @@ def _held_inventory(session: Session, trip_id: str) -> set[str]:
 
 
 def _in_window(d: date, now: datetime) -> bool:
-    return max(WINDOW_START, _day(now)) <= d <= WINDOW_END
+    """Bookable: today up to the rolling horizon (D49)."""
+    return _day(now) <= d <= horizon_end(now)
 
 
 def _flight_offers(p: SyntheticProvider, origin: str, dest: str, day: date, units: int,
@@ -567,11 +568,15 @@ def _option(o: Offer, q: Any, refund: int, tot: Totals) -> dict[str, Any]:
         what = f"{o.title}, {len(o.lines)} night(s), {o.units} room(s)"
     else:
         what = f"{o.title}, {o.units} participant(s)"
+    from receipts.domain.formatting import item_times
+
+    start, end = item_times(o.starts_at, o.ends_at, o.kind, o.city_code, o.origin_code)
     return {
         "quote_id": q.id,
         "what": what,
-        "when": f"{ist(o.starts_at)} to {ist(o.ends_at)}",
+        "when": f"{start} to {end}",
         "price": inr(o.total_paise),
+        "net_paise": net,
         "refund_back": inr(refund),
         "net_cost": (f"pay {inr(net)} more" if net > 0 else
                      f"get {inr(-net)} back" if net < 0 else "no money changes hands"),
@@ -687,8 +692,9 @@ def _step(session: Session, *, trip: Trip, a: Assessment, view: View, role: str,
                 new_co = co if co > new_ci else new_ci + timedelta(days=nights)
                 same_ok = True
         if new_ci is not None:
-            if _in_window(new_ci, now) and new_ci < new_co <= WINDOW_END:
-                offers = p.stays(item.city_code, new_ci, new_co, rooms, None, None)
+            if _in_window(new_ci, now) and new_ci < new_co <= horizon_end(now):
+                offers = p.stays(item.city_code, new_ci, new_co, rooms, None, None,
+                                 held_by_trip=item.trip_id)  # D53: its own rooms count
                 offers = [o for o in offers if same_ok or o.product_code != product]
                 add(offers, lambda o: (o.product_code != product,))
             if not cands:
@@ -831,6 +837,39 @@ def delay_notes(session: Session, trip_id: str) -> dict[str, str]:
             for v in views.values() if v.delay and v.item.booking_id}
 
 
+def _recommend(steps: list[dict[str, Any]], tot: Totals) -> dict[str, Any] | None:
+    """D55: one coordinated recommendation across all steps (flight, then stays, then
+    activities and transfers): for each step the first-ranked option that still keeps the
+    WHOLE trip within budget, else that step's cheapest option, flagged. Read-only advice:
+    each step is still previewed and approved on its own."""
+    picks, running, over = [], tot.net_paise, False
+    for s in steps:
+        opts = [o for o in s.get("options") or [] if "net_paise" in o]
+        if not opts:
+            picks.append({"step": s["step"], "what": s["what"],
+                          "choose": "no option available: see the step's reasons"})
+            continue
+        fit = next((o for o in opts if running + o["net_paise"] <= tot.budget_paise), None)
+        o = fit or min(opts, key=lambda x: x["net_paise"])
+        over = over or fit is None
+        running += o["net_paise"]
+        picks.append({"step": s["step"], "what": s["what"], "choose": o["what"],
+                      "quote_id": o["quote_id"], "net_cost": o["net_cost"]})
+    if not picks:
+        return None
+    return {
+        "steps": picks,
+        "trip_total_after": inr(running),
+        "remaining_budget_after": inr(tot.budget_paise - running),
+        "fits_budget": running <= tot.budget_paise,
+        "note": ("Apply one step at a time (preview_change, the user's yes, then change_booking "
+                 "or cancel_booking) and call find_repairs again after each: later options can "
+                 "change once earlier repairs are made."
+                 + (" No combination fits the budget; the cheapest options are shown."
+                    if over else "")),
+    }
+
+
 def find_repairs(session: Session, trip_id: str, now: datetime) -> dict[str, Any]:
     trip = trips.get(session, trip_id)
     views, drs = _load(session, trip.id)
@@ -880,6 +919,7 @@ def find_repairs(session: Session, trip_id: str, now: datetime) -> dict[str, Any
     quote_mod.purge_expired(session, now)
 
     stuck = [s for s in steps if s.get("repairable") is False]
+    plan = _recommend(steps, tot)
     out: dict[str, Any] = {
         "ok": True,
         "source": "sample data",
@@ -889,6 +929,8 @@ def find_repairs(session: Session, trip_id: str, now: datetime) -> dict[str, Any
         "open_disruptions": _open_summary(views, assessments),
         "repairs": steps,
     }
+    if plan:
+        out["recommended_plan"] = plan
     if stuck:
         out["not_repairable"] = [f"Step {s['step']} ({s['what']}): " + " ".join(s["reasons"])
                                  for s in stuck]

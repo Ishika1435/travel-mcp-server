@@ -34,7 +34,8 @@ def test_expired_quote_same_price(db, now):
         quotes.get_valid_quote(db, r["quote_id"], now + timedelta(minutes=15, seconds=1))
     assert "expired at 30 Nov 2026, 10:15 IST" in e.value.message
     assert "hasn't changed" in e.value.message
-    assert "search again" in e.value.alternatives[0]
+    assert "WITHOUT a confirmation_id" in e.value.alternatives[0]  # D53: refresh in step 1
+    assert "search again" in e.value.alternatives[1]
 
 
 def test_expired_quote_reports_new_price(db, now):

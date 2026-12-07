@@ -561,7 +561,7 @@ async def test_descriptions():
                         "only. Real inventory and other trips are not affected.")
     assert "demo-only" in b and "sample-data refunds for the demo" in b
     assert "Use it only when the user asks to test or break their trip" in b
-    assert "in full, including the last lines" in b and "page link" in b
+    assert "find_repairs" in b and "in full" not in b  # D50: brief by default
     r = tools["find_repairs"]
     for needle in ("quoted for 15 minutes", "order given", "Call find_repairs again",
                    "repairable is false", "Never suggest an option that isn't listed"):

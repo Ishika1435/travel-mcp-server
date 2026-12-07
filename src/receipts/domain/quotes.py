@@ -68,6 +68,25 @@ def current_price_paise(session: Session, quote: Quote) -> int:
     return sum(p * u for p, u in rows)
 
 
+def refresh(session: Session, old: Quote, now: datetime) -> Quote:
+    """A fresh quote for exactly the same inventory rows and units at today's price (D53).
+    The old quote stays expired; only the new one can be confirmed and booked."""
+    lines = session.execute(
+        select(QuoteLine.inventory_id, QuoteLine.units, Inventory.price_paise)
+        .join(Inventory, Inventory.id == QuoteLine.inventory_id)
+        .where(QuoteLine.quote_id == old.id).order_by(QuoteLine.inventory_id)).all()
+    q = Quote(id=new_quote_id(), kind=old.kind, product_code=old.product_code,
+              units=old.units, price_paise=sum(int(p) * int(u) for _, u, p in lines),
+              params={**(old.params or {}), "refreshed_from": old.id},
+              expires_at=now + timedelta(minutes=QUOTE_TTL_MINUTES))
+    session.add(q)
+    session.flush()
+    session.add_all(QuoteLine(quote_id=q.id, inventory_id=i, unit_price_paise=int(p),
+                              units=int(u)) for i, u, p in lines)
+    session.flush()
+    return q
+
+
 def get_valid_quote(session: Session, quote_id: str, now: datetime) -> Quote:
     """Return the quote if it exists and hasn't expired; otherwise explain in plain words."""
     q = session.get(Quote, (quote_id or "").strip())
@@ -87,7 +106,8 @@ def get_valid_quote(session: Session, quote_id: str, now: datetime) -> Quote:
         )
         raise DomainError(
             f"That quote expired at {ist(q.expires_at)}. It was {inr(q.price_paise)}. {change}",
-            ["Run the same search again to get a fresh quote_id",
-             "Ask the user to confirm the current price before booking"],
+            ["Call book_item(trip_id, quote_id) again WITHOUT a confirmation_id: it refreshes "
+             "the quote and shows the current price and terms for a new yes",
+             "Or run the same search again to get a fresh quote_id"],
         )
     return q

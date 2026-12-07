@@ -21,7 +21,7 @@ from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain import trips
 from receipts.domain.cities import BY_CODE
-from receipts.domain.formatting import day_label, inr, ist
+from receipts.domain.formatting import day_label, inr, ist, item_times
 from receipts.domain.ledger import totals
 from receipts.domain.policy import REGRET_WINDOW, refund_for
 from receipts.errors import DomainError
@@ -208,6 +208,9 @@ def _book(session: Session, *, trip_id: str, quote_id: str, confirmation_id: str
     dup = _existing(session, trip.id, quote_id)
     if dup is not None:
         return dup, True
+    q0 = session.get(Quote, (quote_id or "").strip())
+    if q0 is not None and q0.expires_at < now:  # step 2 never books an expired quote (D53)
+        quote_mod.get_valid_quote(session, q0.id, now)
     c = _confirmation(session, trip, quote_id, confirmation_id)
     if c.consumed_at is not None:
         return c.result_receipt_id, True
@@ -305,6 +308,14 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
     dup = _existing(session, trip.id, quote_id)
     if dup is not None:
         return {"duplicate_receipt_id": dup}
+    refreshed: dict[str, Any] | None = None
+    old = session.get(Quote, quote_id)
+    if old is not None and old.expires_at < now:  # D53: re-quote the same rows, ask again
+        new = quote_mod.refresh(session, old, now)
+        refreshed = {"old_quote_id": old.id, "new_quote_id": new.id,
+                     "old_price": inr(old.price_paise), "new_price": inr(new.price_paise),
+                     "price_changed": int(new.price_paise) != int(old.price_paise)}
+        quote_id = new.id
     quote, lines, inv_ids = _checks(session, trip, quote_id, now)
     inv = _inv(session, inv_ids)
     left = {i.id: i.capacity_left for i in inv}
@@ -317,11 +328,13 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
     before = totals(session, trip.id)
     after_net = before.net_paise + price
     remaining_after = before.budget_paise - after_net
+    starts_text, ends_text = item_times(starts, ends, quote.kind, inv[0].city_code,
+                                        inv[0].origin_code)
     details = {
         "kind": quote.kind,
         "what": _label(quote, inv),
-        "starts": ist(starts),
-        "ends": ist(ends),
+        "starts": starts_text,
+        "ends": ends_text,
         "price": inr(price),
         "source": "sample data",
     }
@@ -337,6 +350,9 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
                         payload={"quote_id": quote.id, "details": details, "terms": terms,
                                  "price_paise": price,
                                  "trip_total_after_paise": after_net,
+                                 "last_seq": int(session.scalar(
+                                     select(func.max(Receipt.seq))
+                                     .where(Receipt.trip_id == trip.id)) or 0),
                                  "shown_at": rc.iso(now)}))
     session.flush()
     out: dict[str, Any] = {
@@ -344,6 +360,7 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
         "status": "awaiting_confirmation",
         "needs_confirmation": True,
         "booked": False,
+        "quote_id": quote.id,
         "message": (f"Nothing is booked yet. Ready to book {details['what']}, "
                     f"{details['starts']}, for {inr(price)}, once the user says yes."),
         "details": details,
@@ -359,6 +376,14 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
     mismatch = traveller_mismatch(trip, quote)
     if mismatch:
         out["traveller_warning"] = mismatch
+    if refreshed:
+        out["quote_refreshed"] = refreshed
+        out["refresh_note"] = (
+            f"The earlier quote had expired, so this is a fresh quote ({quote.id}) for the "
+            "same option. " + (f"The price changed from {refreshed['old_price']} to "
+                               f"{refreshed['new_price']}. " if refreshed["price_changed"]
+                               else "The price is unchanged. ")
+            + "Ask the user to confirm again with these details and terms.")
     warn = soon_warning(terms, price, starts, now)
     if warn:
         out["warning"] = warn
@@ -473,17 +498,32 @@ def describe(b: dict[str, Any]) -> str:
         return (f"{item['title']} from {BY_CODE[item['origin_code']].name} to "
                 f"{BY_CODE[item['city_code']].name} for {units} passenger(s)")
     if b["kind"] == "stay":
-        return f"{item['title']} for {len(b['lines'])} night(s), {units} room(s)"
+        return f"{item['title']} for {len(b['lines'])} night(s), {units} {_stay_unit(item['title'])}"
+    if "(per car," in item["title"]:  # D54: private transfers are priced per car
+        return f"{item['title']} for {units} car(s)"
     return f"{item['title']} for {units} participant(s)"
 
 
+def _stay_unit(title: str) -> str:
+    """D53: a villa or a dorm bed is not a 'room'. The snapshot keeps only the title."""
+    for word, unit in ((" Villas ", "villa(s)"), (" Apartments ", "apartment(s)"),
+                       (" Hostel ", "bed(s)")):
+        if word in f" {title} ":
+            return unit
+    return "room(s)"
+
+
 def booking_view(b: dict[str, Any]) -> dict[str, Any]:
+    item = b["item"]
+    starts, ends = item_times(datetime.fromisoformat(item["starts_at"]),
+                              datetime.fromisoformat(item["ends_at"]), b["kind"],
+                              item.get("city_code"), item.get("origin_code"))
     return {
         "booking_id": b["id"],
         "kind": b["kind"],
         "what": describe(b),
-        "starts": ist(datetime.fromisoformat(b["item"]["starts_at"])),
-        "ends": ist(datetime.fromisoformat(b["item"]["ends_at"])),
+        "starts": starts,
+        "ends": ends,
         "status": b["status"],
         "price": inr(b["total_paise"]),
         "source": "sample data",
@@ -539,10 +579,23 @@ def reply(session: Session, receipt_id: str, duplicate: bool) -> dict[str, Any]:
         shown = conf.get("trip_total_after_shown_paise")
         now_total = (body.get("totals") or {}).get("net_paise")
         if shown is not None and now_total is not None and shown != now_total:
-            out["since_confirmation"] = (
-                f"Other bookings or changes were made after these details were shown, so the "
-                f"trip total is now {inr(now_total)}, not the {inr(shown)} shown. Tell the "
-                "user.")
+            # B: only warn when something other than the user's own confirmed bookings moved
+            # the total (a change, cancellation, reset or disruption). Booking a flight and a
+            # hotel one after the other is expected and needs no warning (D53).
+            pv = session.get(Preview, conf["confirmation_id"])
+            last_seq = (pv.payload or {}).get("last_seq") if pv is not None else None
+            others = {"unknown"} if last_seq is None else set(session.scalars(
+                select(Receipt.action).where(Receipt.trip_id == r.trip_id,
+                                             Receipt.seq > last_seq, Receipt.seq < r.seq)))
+            if others - {"book"}:
+                out["since_confirmation"] = (
+                    f"The trip changed after these details were shown (a change or "
+                    f"cancellation), so the trip total is now {inr(now_total)}, not the "
+                    f"{inr(shown)} shown. Tell the user.")
+            else:
+                out["trip_total_note"] = (
+                    f"Trip total {inr(now_total)} includes the other bookings confirmed since "
+                    "these details were shown.")
     out["receipt_line"] = receipt_line(r.id, r.seq)
     out["receipt_text"] = _receipt_text(session, r.id)
     out["page"] = receipt_page_url(r.id)

@@ -29,13 +29,15 @@ def test_unknown_city_suggests_and_lists():
     with pytest.raises(DomainError) as e:
         resolve_city("Jaipurr")
     assert "Did you mean Jaipur?" in e.value.alternatives[0]
-    assert "Kochi (COK)" in e.value.message
+    assert "Did you mean Jaipur? (India, JAI)" in e.value.message
 
 
 def test_unknown_city_without_close_match():
+    assert resolve_city("Pune").code == "PNQ"  # D49: no longer outside the sample data
     with pytest.raises(DomainError) as e:
-        resolve_city("Pune")
-    assert "Pune" in e.value.message and len(e.value.alternatives) == 2
+        resolve_city("Qwertyville")
+    assert "Qwertyville" in e.value.message and len(e.value.alternatives) == 2
+    assert "520 cities" in e.value.message or "cities in" in e.value.message
 
 
 def test_empty_city():
@@ -52,14 +54,17 @@ def test_routes_are_directed_and_unique():
 
 def test_parse_day_ok(now):
     assert str(parse_day("2026-12-18", "travel date", now)) == "2026-12-18"
+    # D49: the window rolls: today, and dates after the legacy seed's March 2027, are fine.
+    assert str(parse_day("2026-11-30", "travel date", now)) == "2026-11-30"
+    assert str(parse_day("2027-06-01", "travel date", now)) == "2027-06-01"
 
 
 @pytest.mark.parametrize("raw,needle", [
     ("18/12/2026", "YYYY-MM-DD"),
     ("tomorrow", "YYYY-MM-DD"),
     ("2026-11-02", "in the past"),
-    ("2027-06-01", "outside the sample data"),
-    ("2026-11-30", "outside the sample data"),  # today, but before the window
+    ("2027-12-01", "outside the sample data"),  # D49: past today + 365 days
+    ("2028-06-01", "outside the sample data"),
 ])
 def test_parse_day_errors(now, raw, needle):
     with pytest.raises(DomainError) as e:
