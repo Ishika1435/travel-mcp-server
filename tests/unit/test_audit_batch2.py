@@ -105,9 +105,15 @@ def test_a_quote_and_its_confirmation_work_at_their_expiry_time(db, now):
                           confirmation_id=first["confirmation_id"], now=edge)
     assert dup is False
     q2 = flights(db, now, FAR, origin="DEL", dest="BOM")[0]
+    later = edge + timedelta(seconds=1)
+    # D53: step 1 with an expired quote refreshes it and asks again; step 2 never books
+    # the expired one.
+    again = booking.request_confirmation(db, trip_id=trip_id, quote_id=q2["quote_id"], now=later)
+    assert again["quote_refreshed"]["old_quote_id"] == q2["quote_id"]
+    assert again["quote_id"] != q2["quote_id"] and again["needs_confirmation"] is True
     with pytest.raises(DomainError, match="expired"):
-        booking.request_confirmation(db, trip_id=trip_id, quote_id=q2["quote_id"],
-                                     now=edge + timedelta(seconds=1))
+        booking.book(db, trip_id=trip_id, quote_id=q2["quote_id"],
+                     confirmation_id=again["confirmation_id"], now=later)
 
 
 # --- B13: a locked trip says "busy, retry"; an unknown outcome doesn't overclaim -------
@@ -223,8 +229,9 @@ def test_typos_get_a_did_you_mean_in_the_error_itself(typo, city):
 
 def test_dilli_is_delhi_and_far_off_names_get_no_guess():
     assert resolve_city("Dilli").code == "DEL"
+    assert resolve_city("Paris").country == "France"  # D49: global places
     with pytest.raises(DomainError) as e:
-        resolve_city("Paris")
+        resolve_city("Qwertyville")
     assert "Did you mean" not in e.value.message
 
 
@@ -236,7 +243,8 @@ async def test_create_trip_tells_the_assistant_to_show_the_full_trip_id(seeded):
 
     async with Client(mcp) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
-        out = (await client.call_tool("create_trip", {"budget_rupees": 5000})).structured_content
+        out = (await client.call_tool("create_trip", {"budget_rupees": 5000,
+                                                      "detail": "full"})).structured_content
     try:
         d = tools["create_trip"].description
         assert "FULL trip_id" in d and "any chat" in d

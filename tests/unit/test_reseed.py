@@ -54,7 +54,7 @@ def test_reseed_wipes_trips_restores_inventory_and_booking_still_works(seeded, n
     rows = generate()
     after = _counts(seeded)
     assert after["trips"] == after["bookings"] == after["receipts"] == after["quotes"] == 0
-    assert after["cities"] == len(CITIES) == 10
+    assert after["cities"] == len(CITIES) >= 500  # D49: places.csv, legacy ten included
     assert after["inventory"] == len(rows)
     with Session(seeded) as s:
         by_kind = dict(s.execute(select(Inventory.kind, func.count())

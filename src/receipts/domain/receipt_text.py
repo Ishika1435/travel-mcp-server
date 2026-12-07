@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from receipts.domain import receipts as rc
 from receipts.domain.booking import describe
-from receipts.domain.formatting import inr, ist, redact_trip_id
+from receipts.domain.formatting import inr, ist, item_times, redact_trip_id
 from receipts.errors import DomainError
 from receipts.models import Booking, Preview, Receipt, Trip
 
@@ -30,8 +30,11 @@ ACTION_TITLE = {
 
 
 def _when(b: dict[str, Any]) -> str:
-    return (f"{ist(datetime.fromisoformat(b['item']['starts_at']))} to "
-            f"{ist(datetime.fromisoformat(b['item']['ends_at']))}")
+    item = b["item"]
+    start, end = item_times(datetime.fromisoformat(item["starts_at"]),
+                            datetime.fromisoformat(item["ends_at"]), b.get("kind", ""),
+                            item.get("city_code"), item.get("origin_code"))
+    return f"{start} to {end}"
 
 
 def _booking_lines(session: Session, booking_id: str, verb: str) -> list[str]:

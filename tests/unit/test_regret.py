@@ -206,7 +206,10 @@ def test_flight_and_hotel_confirmed_together_then_both_booked(db, now):
     out = booking.reply(db, rs, False)
     assert out["trip_total"] == inr(f_price + s_price)
     assert "over" in out["budget_warning"]
-    assert "trip total is now" in out["since_confirmation"]
+    # D53 regression: the user confirmed both, so no "other bookings were made" warning;
+    # a plain note explains the total instead.
+    assert "since_confirmation" not in out
+    assert "includes the other bookings confirmed" in out["trip_total_note"]
     assert "since_confirmation" not in booking.reply(db, rf, False)
     body = db.get(Receipt, rs).payload
     assert body["confirmation"]["trip_total_after_shown_paise"] == s_price

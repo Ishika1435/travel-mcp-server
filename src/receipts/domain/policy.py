@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from receipts.domain.formatting import inr, ist
+from receipts.domain.formatting import inr, ist, local
 
 POLICY_TEXT = ("Sample-data refund policy: full refund if cancelled at least 48 hours before it "
                "starts, 50% within 48 hours, nothing once it has started.")
@@ -78,35 +78,39 @@ def _refund_now(refund: Refund) -> str:
     return f"{inr(refund.paise)} ({refund.percent}%)"
 
 
-def compact_terms(total_paise: int, starts_at: datetime, now: datetime) -> dict[str, Any]:
-    """For a search result, assuming it is booked now and the regret window applies."""
+def compact_terms(total_paise: int, starts_at: datetime, now: datetime,
+                  tz: str = "Asia/Kolkata") -> dict[str, Any]:
+    """For a search result, assuming it is booked now and the regret window applies.
+    D56: the deadline is shown in the item's local time (where it starts); IST in India."""
     until = now + REGRET_WINDOW
     refund = (regret_refund(total_paise, now, now) if now < starts_at
               else refund_for(total_paise, starts_at, now))
     fu = free_until(starts_at, now, until)
     return {
-        "free_cancellation_until": ist(fu) if fu else None,
+        "free_cancellation_until": local(fu, tz) if fu else None,
         "refund_if_cancelled_now": _refund_now(refund),
     }
 
 
 def full_terms(total_paise: int, starts_at: datetime, now: datetime, *,
                regret_until: datetime | None, regret_note: str, refund: Refund,
-               basis_text: str) -> dict[str, Any]:
-    """The full block for the confirmation step, the book reply and receipt, and the summary."""
+               basis_text: str, tz: str = "Asia/Kolkata") -> dict[str, Any]:
+    """The full block for the confirmation step, the book reply and receipt, and the summary.
+    D56: times are local to where the item starts (IST in India)."""
     fu = free_until(starts_at, now, regret_until)
     if now >= starts_at:
         after = "It has started, so cancelling refunds nothing."
     elif fu is None:
-        after = (f"No free cancellation is left: 50% back until it starts at {ist(starts_at)}, "
-                 "nothing once it has started.")
+        after = (f"No free cancellation is left: 50% back until it starts at "
+                 f"{local(starts_at, tz)}, nothing once it has started.")
     elif fu >= starts_at:
-        after = f"It starts at {ist(starts_at)}; once it has started, cancelling refunds nothing."
+        after = (f"It starts at {local(starts_at, tz)}; once it has started, cancelling "
+                 "refunds nothing.")
     else:
-        after = (f"After {ist(fu)}: 50% back until it starts at {ist(starts_at)}, nothing once "
-                 "it has started.")
+        after = (f"After {local(fu, tz)}: 50% back until it starts at {local(starts_at, tz)}, "
+                 "nothing once it has started.")
     return {
-        "free_cancellation_until": ist(fu) if fu else None,
+        "free_cancellation_until": local(fu, tz) if fu else None,
         "refund_if_cancelled_now": _refund_now(refund),
         "basis": basis_text,
         "regret_window": regret_note,

@@ -305,7 +305,12 @@ async def test_tools_are_listed_read_only_with_clear_descriptions():
 
     async with Client(mcp) as client:
         tools = {t.name: t for t in (await client.list_tools()).tools}
-    assert len(tools) == 18
+    # D51, D52: + search_transfers, destination_info, plan_trip, set_contact_email;
+    # D55, D57: + book_trip, cancel_trip, get_itinerary, resend_confirmation
+    assert len(tools) == 26
+    for name in ("book_trip", "cancel_trip", "get_itinerary", "resend_confirmation"):
+        assert name in tools and name in INSTRUCTIONS, name
+    assert tools["get_itinerary"].annotations.read_only_hint is True
     for name in ("compare_options", "split_costs"):
         assert tools[name].annotations.read_only_hint is True, name
     d = tools["compare_options"].description

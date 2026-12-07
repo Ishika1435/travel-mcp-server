@@ -8,9 +8,14 @@ from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 
-# Sample inventory window (D8): travel dates covered by the seed.
+# Legacy seed window (D8): travel dates the original 10-city seed pre-generates.
 WINDOW_START = date(2026, 12, 1)
 WINDOW_END = date(2027, 3, 31)
+# D49: bookable dates roll forward: today up to HORIZON_DAYS ahead. Inventory outside the
+# legacy seed is generated on demand, deterministically, the first time it is searched.
+HORIZON_DAYS = int(os.environ.get("HORIZON_DAYS", "365"))
+GEN_SEED = 20261207
+GEN_VERSION = 1
 
 QUOTE_TTL_MINUTES = 15
 STATEMENT_TIMEOUT_MS = 3000

@@ -167,9 +167,11 @@ async def test_descriptions_say_show_receipt_text_and_demo_only():
 
     async with Client(mcp) as client:
         tools = {t.name: t.description for t in (await client.list_tools()).tools}
-    for name in ("book_item", "change_booking", "cancel_booking", "reset_demo_data",
-                 "get_receipt"):
-        assert "receipt_text to the user as" in tools[name], name
+    # D50: write tools now reply briefly (receipt id, number and link); the full receipt text
+    # is one call away in get_receipt, which still says to show it as it is.
+    assert "receipt_text to the user as" in tools["get_receipt"]
+    for name in ("book_item", "change_booking", "cancel_booking", "reset_demo_data"):
+        assert "receipt_text to the user as" not in tools[name], name
     assert "Reset is a demo-only tool" in tools["reset_demo_data"]
     assert "recorded as receipt #1 of the new chain" in tools["reset_demo_data"]
     assert "verify_receipt" in tools["get_receipt"]

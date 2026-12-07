@@ -1,6 +1,6 @@
 [project]
 name = "receipts"
-version = "0.7.1"
+version = "0.9.0"
 description = "Receipts, Not Promises: a travel MCP server where every action returns a receipt read back from the database."
 requires-python = ">=3.12"
 dependencies = [
@@ -9,6 +9,8 @@ dependencies = [
     "sqlalchemy>=2.0.36,<2.1",
     "alembic>=1.14,<2",
     "psycopg[binary]>=3.2,<4",
+    "httpx>=0.27,<1",  # D51: Brevo API (already installed via mcp; now explicit)
+    "tzdata>=2024.1",  # D49: IANA zones where the OS has none (Windows)
 ]
 
 [project.optional-dependencies]

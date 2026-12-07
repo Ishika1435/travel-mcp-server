@@ -25,6 +25,7 @@ LIMITS: dict[str, tuple[int, int, str]] = {
     "trip_write": (60, 60, "changes to this trip"),
     "create_ip": (1000, 3600, "new trips from one address"),
     "ip": (3000, 60, "calls from one address"),
+    "contact_ip": (20, 3600, "email address changes from one address"),  # D51
 }
 
 
@@ -74,7 +75,7 @@ def enabled() -> bool:
 
 
 def check(*, trip_id: str | None = None, write: bool = False, create: bool = False,
-          limiter: Limiter | None = None) -> None:
+          contact: bool = False, limiter: Limiter | None = None) -> None:
     if not enabled():
         return
     lim = limiter or _limiter
@@ -82,6 +83,8 @@ def check(*, trip_id: str | None = None, write: bool = False, create: bool = Fal
     keys: list[tuple[str, str]] = [("ip", ip)]
     if create:
         keys.append(("create_ip", ip))
+    if contact:
+        keys.append(("contact_ip", ip))
     if trip_id:
         keys.append(("trip", trip_id.strip()))
         if write:

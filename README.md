@@ -2,7 +2,7 @@
 
 A travel app with no screens. It is delivered only as an MCP server (SEED Hackathon 2026,
 "No Screens"). Any AI assistant can use it to plan, book, change, cancel, break and repair a
-trip within India. Every write returns a **receipt**: re-read from the database after commit,
+trip anywhere in the world. Every write returns a **receipt**: re-read from the database after commit,
 hash-chained to the trip's earlier receipts, and checkable with `verify_receipt`.
 
 - **Live endpoint:** `https://receipts-mcp.onrender.com/mcp` (Streamable HTTP; no login, no
@@ -10,11 +10,17 @@ hash-chained to the trip's earlier receipts, and checkable with `verify_receipt`
 - **Health check:** `https://receipts-mcp.onrender.com/health`
 - **Receipt pages:** `https://receipts-mcp.onrender.com/receipt/<receipt_id>` (plain text,
   read-only)
-- **Version:** 0.7.1 (18 tools)
+- **Version:** 0.9.0 on branch `mentor-feedback` (26 tools). The live endpoint runs 0.7.1
+  (18 tools) until 0.9.0 is deployed.
 
-All inventory is **sample data**: synthetic flights, stays and activities for 10 Indian cities,
-1 Dec 2026 to 31 Mar 2027, with prices in rupees and times in IST. No real bookings or payments
-are made.
+**Real places, simulated travel.** About 520 real cities in 100+ countries (OurAirports
+reference data), with real time zones, airports, distances, neighbourhoods and, for about 50
+major destinations, real landmarks, museums, markets and experiences. Every flight, room,
+tour, transfer, price and availability is **sample data**: synthetic, generated on demand for
+today to one year ahead (the original 10 Indian cities keep their fixed Dec 2026 to Mar 2027
+seed). No real booking or payment is ever made. Money is charged, refunded and recorded in
+Indian rupees; US$/€/£ figures are indicative only, at fixed sample rates. Times are local to
+each city.
 
 ## Connect
 
@@ -30,12 +36,18 @@ Inspector). Nothing else is needed. Then ask, for example:
 
 | Step | Tools |
 |---|---|
-| Plan | `create_trip` (budget, travellers) then `search_flights`, `search_stays`, `search_activities`. Each result has a `quote_id` that holds its price for 15 minutes, and its cancellation terms (`free_cancellation_until`, `refund_if_cancelled_now`). |
+| Explore | `destination_info(city, from_city?, nights?)`: country, local time, airports, stay types, real landmarks and places worth adding, ranked by rough travel time and labelled day trip / 1-2 nights / 2+ nights. |
+| Plan in one call | `plan_trip(origin, destination, depart, return_date?, travellers, budget_rupees?, include_transfers?)`: outbound and return flights, stays, activities, airport transfers timed to the flights (both ways), and cheapest / best-value / comfort packages with totals, indicative US$/€/£ and `quote_ids` ready for `book_trip`. |
+| Plan | `create_trip` (budget, travellers) then `search_flights`, `search_stays` (hotels, resorts, villas, apartments, hostels, homestays), `search_activities`, `search_transfers` (shared shuttle per traveller or private car per car, to the city or to the airport). Each result has a `quote_id` that holds its price for 15 minutes, and its cancellation terms (`free_cancellation_until`, `refund_if_cancelled_now`). |
 | Choose | `compare_options(trip_id, quote_ids, priority)` ranks 2 to 5 quotes of one kind with a documented score and says why, including what would make the runner-up win; a flight landing 00:00 to 06:00 is not the best pick when an option within budget costs at most 30% more (D46, D47). Read-only. |
 | Book | Two steps (D40). `book_item(trip_id, quote_id)` books nothing: it returns the details, the cancellation terms and a `confirmation_id`. After the user says yes, `book_item(trip_id, quote_id, confirmation_id)` books. Safe to retry. |
+| Book a whole trip | `book_trip(trip_id, quote_ids)` books nothing and returns ONE combined preview (every item, total, budget after, each free-cancellation deadline) and the `confirmation_ids`. After one yes, `book_trip(trip_id, quote_ids, confirmation_ids)` books everything in one transaction: all or nothing, one receipt per item, safe to retry (D55). |
+| Day by day | `get_itinerary(trip_id)`: the trip by local day, with landing times, check-in/out, nights covered, activities and transfers, and any night without a stay. Read-only. |
+| Cancel a whole trip | `cancel_trip(trip_id)` cancels nothing and returns each booking's exact refund and the total. After one yes, `cancel_trip(trip_id, preview_ids)` cancels all in one transaction; if any refund has changed since the preview, nothing is cancelled (D55). |
+| Emails | `set_contact_email(trip_id, email, consent)` (masked in replies, never in a receipt) and `resend_confirmation(trip_id, receipt_id)` (D51, D57). |
 | Change or cancel | `preview_change` (a dry run showing the refund and net amount) then `change_booking` or `cancel_booking` with the `preview_id`, after a clear yes. |
 | Break | `break_my_trip(trip_id, booking_id, kind)`: a **demo tool** that simulates a provider disruption on one booking of this trip only. |
-| Repair | `find_repairs(trip_id)` lists what is broken or at risk, in repair order, with real options and their cost. Each repair is applied through `preview_change` and then `change_booking` or `cancel_booking`. |
+| Repair | `find_repairs(trip_id)` lists what is broken or at risk, in repair order, with real options and their cost, and a `recommended_plan`: one option per step, the trip total after and whether the whole repair fits the budget. Each repair is applied through `preview_change` and then `change_booking` or `cancel_booking`. |
 | Audit | `get_trip_summary`, `get_ledger` (also the resource `trip://{trip_id}/ledger`), `get_receipt`, `verify_receipt`. |
 | Share | `split_costs(trip_id, people, shares)` splits the ledger's net spend between 2 to 9 people; the shares add up exactly (D46). Read-only; names are not stored. |
 | Start over | `reset_demo_data(trip_id)` resets that one trip and nothing else. |
@@ -108,6 +120,50 @@ Inspector). Nothing else is needed. Then ask, for example:
 - **Known limit.** With no login (a SEED rule), the limits are per trip. A new trip gets new
   windows.
 
+## Confirmation emails (D51, D57)
+
+- An email is stored only with the user's consent (`set_contact_email`), in its own table:
+  never in a receipt, the trip's preferences or a log line. Replies show it masked.
+- A non-duplicate book, change or cancel queues one email **in the same transaction**:
+  commit means queued, rollback means no email. A worker sends it after commit; a failed email
+  never affects a booking. Replies say honestly `queued`, `sent` (only after Brevo answered
+  2xx), `logged` (test mode), `failed`, `skipped` (a limit) or `not_set`.
+- `resend_confirmation` queues a copy to the current consented address: at most 2 per
+  receipt, 2 minutes apart, never while one is still queued or sending, inside every cap.
+- Caps: 3 addresses per trip, 10 emails per trip, 5 per recipient per day, `EMAIL_DAILY_CAP`
+  per server per day (default 200; Brevo's free plan allows 300).
+- Content comes from the receipt only (no user-written text) and starts with
+  "SIMULATED BOOKING - sample data".
+
+### Brevo setup
+
+1. In Brevo: **Senders, Domains & Dedicated IPs → Senders**: add and verify the sender
+   address. **SMTP & API → API keys**: create a key (starts `xkeysib-`). If **Security →
+   Authorised IPs** is on, either add your IP (local) or turn it off (Render's outgoing IPs
+   change), or every send fails with HTTP 401.
+2. Set these environment variables (never commit them; nothing in the repo reads a file):
+
+   | Variable | Value |
+   |---|---|
+   | `EMAIL_MODE` | `brevo` to send; `log` to log instead of sending (test mode); `off` (default) |
+   | `BREVO_API_KEY` | the key |
+   | `EMAIL_FROM` | the verified sender address |
+   | `EMAIL_FROM_NAME` | optional, default "Receipts, Not Promises" |
+   | `EMAIL_DAILY_CAP` | optional, default 200 |
+
+   - **Local (PowerShell):** `$env:EMAIL_MODE="brevo"; $env:BREVO_API_KEY="..."; $env:EMAIL_FROM="..."`
+     in the same terminal that starts uvicorn. The worker starts only if `EMAIL_MODE` is not
+     `off` when the server starts.
+   - **Render:** the web service → **Environment** → add the same variables (mark the key as
+     secret) → save; Render redeploys. Do this only when you deploy.
+3. Check: book something with an address set, then `get_trip_summary`: the email shows
+   `sent` once Brevo accepted it, or `failed` with a short reason (`HTTP 401 unauthorized`:
+   key or authorised IPs; `HTTP 400`: usually an unverified sender). The key is never logged
+   or returned.
+4. A free-mail sender (e.g. `@gmail.com`) is accepted by Brevo once verified, but receiving
+   providers may file it as spam because Brevo's servers are not Gmail's (DMARC). Check the
+   spam folder; a sender on your own domain with Brevo's DNS records fixes it.
+
 ## Run it
 
 Requires Python 3.13 and PostgreSQL 16.
@@ -128,7 +184,7 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
 ## Tests
 
 - **Unit tests** run on a real Postgres in GitHub Actions on every push (`pytest tests/unit`):
-  382 tests, including:
+  448 tests (447 pass; 1 skips itself when the seed has no matching activity), including:
   - receipt chains and tamper checks
   - capacity races (8 trips for the last seat)
   - stale and duplicate approvals
@@ -136,7 +192,10 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
   - `break_my_trip` racing an open preview
   - one `confirmation_id` sent five times at once (one booking)
   - the regret window: 59 and 61 minutes, items that have started, once per item, 3 per trip
-- **Scenario tests** (38, covering S1 to S5, D40, the audit fixes, the live-test fixes, `compare_options` and `split_costs`) run on throwaway trips that reset
+  - whole-trip booking all-or-nothing and retries, cancellation refunds exact even when the
+    regret-window limit changes them, a changed refund aborting everything
+  - a regression test for each bug found in manual testing of 0.8.0 (D53)
+- **Scenario tests** (41, covering S1 to S8 (S8: plan, book_trip, itinerary, break, repair, cancel_trip, verify), D40, the audit fixes, the live-test fixes, `compare_options` and `split_costs`) run on throwaway trips that reset
   themselves.
   - On every CI run, the job `scenarios-local` runs them against the commit's own server,
     started inside the runner, before anything is deployed.
@@ -174,7 +233,11 @@ real database; it refuses Render URLs.
   - ledger
   - itinerary
   - reset
+  - plan, bundle (book_trip, cancel_trip), itinerary_view, destination, attractions,
+    generate, routes, mailer, fx
+- `src/receipts/brief.py` turns replies into short summaries (D50); `detail='full'` gives
+  every field.
 - `src/receipts/migrations/` holds the Alembic migrations; `seed.py` holds the deterministic
   sample data.
 - `docs/PLAN.md` is the plan. `docs/DECISIONS.md` records every decision with its reason
-  (D0 to D47).
+  (D0 to D57). `docs/PERFORMANCE.md` has every measurement.

@@ -1110,3 +1110,104 @@ IJ319's ₹4,835, 19% more. The figure is one constant, `LATE_GAP_PCT`.
 explanation says why. Tests: `tests/unit/test_batch5.py` (each kind, random options, the 30%
 boundary both ways, over budget, cheapest, the 15 Mar case on seeded data) and
 `tests/scenarios/test_batch5.py`.
+
+## D48 Measure first (7 Dec 2026, v0.8.0)
+
+**Decision.** Every tool reports `server_ms`; `scripts/bench.py` records round trip, server
+time and payload size; numbers go in `docs/PERFORMANCE.md` only as measured. **Reason.** The
+mentor saw 30-40 s replies, but the warm server answered in 10-30 ms: the time was cold starts
+and the assistant reading large replies. A keep-alive workflow pings `/health` every 10 min.
+
+## D49 Global places, generated inventory (7 Dec 2026, v0.8.0)
+
+**Decision.** About 520 real cities from OurAirports (`data/places.csv`, built once by
+`scripts/build_places.py`), routes as rules in memory, and inventory generated
+deterministically per scope (`F:`/`S:`/`A:` + city + day) on first search, inserted with
+`ON CONFLICT DO NOTHING` and never changed (`provider='synthetic-g'`). The original seed of
+10 Indian cities is untouched (same checksum). **Reason.** Global coverage without millions of
+rows; rows that quotes, bookings and receipts point at can never change. INR stays the ledger
+currency: a multi-currency ledger would change hashed receipt payloads.
+
+## D50 Brief replies (7 Dec 2026, v0.8.0)
+
+**Decision.** Replies carry a `summary` (tables, short lines); `detail='full'` returns every
+field; the text copy is compact JSON; instructions and descriptions were cut. **Reason.** What
+the assistant reads is what costs seconds. Audit tools are unchanged.
+
+## D51 Confirmation emails (7 Dec 2026, v0.8.0)
+
+**Decision.** Consent via `set_contact_email`; the outbox row is inserted in the booking's own
+transaction; a worker sends via Brevo after commit; honest status; caps; no user text in
+emails; `EMAIL_MODE=off|log|brevo`. **Reason.** Commit means queued, rollback means nothing;
+an email can never claim more than happened.
+
+## D52 plan_trip, destination_info, search_transfers (7 Dec 2026, v0.8.0)
+
+**Decision.** One call plans flights, stays, activities and packages; transfers are
+activities with category `transfer`, so every kind path (book, cancel, repair) works without a
+new kind. **Reason.** Fewer assistant steps; no schema change.
+
+## D53 Fixes from manual testing of 0.8.0 (7 Dec 2026)
+
+1. **A stay's own room blocked its date change.** Searches for a trip
+   (`search_stays(trip_id=...)`) and stay repairs count the trip's own held units as free.
+   A plain booking of a held room is still refused.
+2. **False "the trip changed" warning** after booking several items. The confirmation stores
+   the last receipt seq; the warning appears only if a change, cancellation, reset or
+   disruption happened since. Otherwise a neutral `trip_total_note`.
+3. **Expired quotes.** Step 1 re-quotes the same rows at the current price, says whether the
+   price changed and asks again; step 2 never books an expired quote.
+4. **Price labels** say per person / per night / per car and total.
+
+Regression tests: `tests/unit/test_v081_regressions.py`.
+
+## D54 Inventory v2: variety and real places (7 Dec 2026)
+
+**Decision.** New product codes `GH-` (stays) and `GX-` (activities, transfers), scopes
+`S2:`/`A2:`. Hubs get 10+ properties (hotel to villa, six price styles); about 50 cities have
+curated real landmarks and neighbourhoods (`attractions.py`); elsewhere names are honest
+("central X", "near X airport") rather than invented districts. Transfers T1-T4: shuttle and
+private car, both directions; cars priced per car, up to 3 per car. v1 `GS-`/`GA-` rows stay
+in the database for old quotes and receipts but are no longer searched. **Reason.** Changing
+v1 rows would break the rule that booked rows never change.
+
+## D55 Whole-trip booking and cancellation, itinerary, coordinated repairs (7 Dec 2026, v0.9.0)
+
+**Decision.**
+- `book_trip`: step 1 makes one ordinary confirmation per quote and shows one combined
+  preview; step 2 books them all through `booking.book` inside ONE transaction: all or
+  nothing. Each item keeps its own receipt, so ledger and verification are exactly those of
+  single bookings; retries return duplicates.
+- `cancel_trip`: step 1 computes each refund by running the real cancellations, in order,
+  inside a savepoint and rolling it back. This is needed because cancelling one booking can
+  change the next one's refund (the 3-per-trip regret-window limit); a naive per-booking
+  preview would show refunds step 2 can't honour. Step 2 re-previews each booking and aborts
+  everything if any refund differs from what was shown.
+- `get_itinerary`: day by day in local time, with gaps (nights without a stay).
+- `find_repairs` adds a `recommended_plan`: the first option per step, the trip total after
+  and whether the whole repair fits the budget.
+
+**Reason.** One yes for a package is what a customer expects; atomicity keeps the receipts
+honest. No new tables or kinds: the bundles are compositions of tested paths.
+
+## D56 Indicative currencies and local deadlines (7 Dec 2026, v0.9.0)
+
+**Decision.** US$/€/£ figures at fixed sample rates (7 Dec 2026: US$1 = ₹85, €1 = ₹92,
+£1 = ₹108), display only, never stored in a receipt. Cancellation deadlines are shown in the
+item's local time (flight origin, else city). **Reason.** Readability without touching the
+ledger or hashes.
+
+## D57 Resend, nearby recommendations, smaller plans (7 Dec 2026, v0.9.0)
+
+**Decision.**
+- `resend_confirmation`: a copy to the current consented address; at most 2 per receipt,
+  2 minutes apart, never while one is queued or sending, inside every cap. It writes no
+  receipt: an email is not a ledger event.
+- `destination_info` ranks places worth adding by rough door-to-door time (road or rail at
+  60 km/h up to 700 km; direct flights at 750 km/h plus 2.5 h) and labels them day trip /
+  1-2 nights / 2+ nights; with `nights` it shows only what fits. Estimates, and labelled so.
+- `plan_trip` brief rows keep only what the summary shows and drop the terms (shown at
+  `book_trip` step 1): reply text 16.5 KB -> 11.3 KB.
+
+**Trade-off recorded.** 26 tools make the tool list 35 KB (23 KB at D50). It buys fewer calls
+per journey; the net effect per conversation is assistant-side and not measured here.

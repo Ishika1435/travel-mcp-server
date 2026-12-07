@@ -75,7 +75,7 @@ async def test_no_direct_route_is_an_answer_not_an_error(mcp_url):
      "YYYY-MM-DD"),
     ("search_stays", {"city": "Goa", "check_in": "2027-01-10", "check_out": "2027-01-08"},
      "must be after"),
-    ("search_activities", {"city": "Jaipur", "date": "2027-09-01"}, "outside the sample data"),
+    ("search_activities", {"city": "Jaipur", "date": "2028-09-01"}, "outside the sample data"),
 ])
 async def test_plain_errors(mcp_url, tool, args, needle):
     async with Client(mcp_url) as client:

@@ -78,6 +78,8 @@ def reset(session: Session, trip_id: str, now: datetime) -> tuple[str, dict[str,
         trip_bookings = select(Booking.id).where(Booking.trip_id == tid)
         session.execute(delete(Disruption).where(Disruption.trip_id == tid))
         session.execute(delete(Preview).where(Preview.trip_id == tid))
+        from receipts.domain import mailer  # D51: forget the address; outbox rows go with
+        mailer.remove_for_trip(session, tid)  # the receipts they belong to (ON DELETE CASCADE)
         session.execute(delete(LedgerEntry).where(LedgerEntry.trip_id == tid))
         session.execute(delete(Receipt).where(Receipt.trip_id == tid))
         session.execute(delete(TripItem).where(TripItem.trip_id == tid))

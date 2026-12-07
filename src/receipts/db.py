@@ -14,10 +14,15 @@ from receipts.config import STATEMENT_TIMEOUT_MS, database_url
 
 @lru_cache(maxsize=1)
 def get_engine() -> Engine:
-    return create_engine(
+    from receipts import metrics
+
+    engine = create_engine(
         database_url(),
         pool_size=5,
         max_overflow=2,
+        # D48: a caller waits at most 5 s for a free connection, then gets a plain
+        # ok: false result (safe_tool) instead of hanging for SQLAlchemy's default 30 s.
+        pool_timeout=5,
         pool_pre_ping=True,
         # Recycling forces a fresh connection; pre_ping already catches dead ones.
         pool_recycle=3600,
@@ -26,6 +31,8 @@ def get_engine() -> Engine:
             "connect_timeout": 5,
         },
     )
+    metrics.attach(engine)
+    return engine
 
 
 @lru_cache(maxsize=1)

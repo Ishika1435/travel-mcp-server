@@ -124,7 +124,7 @@ def test_scarce_flight_hidden_for_big_group(db, now):
     (dict(destination="Delhi"), "both Delhi"),
     (dict(date="2026-11-01"), "in the past"),
     (dict(date="18-12-2026"), "YYYY-MM-DD"),
-    (dict(date="2027-05-01"), "outside the sample data"),
+    (dict(date="2028-05-01"), "outside the sample data"),
     (dict(passengers=0), "passengers"),
     (dict(passengers=12), "passengers"),
     (dict(sort_by="cheapest"), "sort_by"),
@@ -222,4 +222,4 @@ def test_activity_closed_day(db, now):
 
 def test_activity_bad_category(db, now):
     with pytest.raises(DomainError, match="category"):
-        activities(db, now, category="shopping")
+        activities(db, now, category="nightlife")  # D54: shopping is a real category now

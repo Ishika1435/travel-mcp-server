@@ -78,30 +78,45 @@ UNEXPECTED_NEXT = [
 
 
 def safe_tool(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Wrap a tool so it always returns a result instead of raising."""
+    """Wrap a tool so it always returns a result instead of raising, and measure it (D48):
+    every dict reply gets server_ms for the whole call, and one log line records the time,
+    SQL statement count and reply size."""
+    from receipts import metrics
 
     if inspect.iscoroutinefunction(fn):
 
         @functools.wraps(fn)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            m = metrics.Measure()
+            token = metrics.current.set(m)
             try:
-                return await fn(*args, **kwargs)
+                out = await fn(*args, **kwargs)
             except DomainError as e:
-                return error_result(e.message, e.alternatives)
+                out = error_result(e.message, e.alternatives)
             except Exception:
                 log.exception("unexpected error in tool %s", fn.__name__)
-                return error_result(UNEXPECTED, UNEXPECTED_NEXT)
+                out = error_result(UNEXPECTED, UNEXPECTED_NEXT)
+            finally:
+                metrics.current.reset(token)
+            metrics.record(fn.__name__, m, out)
+            return out
 
         return async_wrapper
 
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
+        m = metrics.Measure()
+        token = metrics.current.set(m)
         try:
-            return fn(*args, **kwargs)
+            out = fn(*args, **kwargs)
         except DomainError as e:
-            return error_result(e.message, e.alternatives)
+            out = error_result(e.message, e.alternatives)
         except Exception:
             log.exception("unexpected error in tool %s", fn.__name__)
-            return error_result(UNEXPECTED, UNEXPECTED_NEXT)
+            out = error_result(UNEXPECTED, UNEXPECTED_NEXT)
+        finally:
+            metrics.current.reset(token)
+        metrics.record(fn.__name__, m, out)
+        return out
 
     return wrapper
