@@ -87,6 +87,17 @@ _ROW_KEYS = {
                    "duration", "quoted_price", "price_per_person", "price_basis",
                    "price_per_car", "indicative", "meeting_point", "source",
                    "free_cancellation_until", "refund_if_cancelled_now", "spots"),
+    # D58: ground transport
+    "trains": ("option", "quote_id", "train", "class", "from", "to", "departs", "arrives",
+               "duration", "quoted_price", "price_per_person", "price_basis", "indicative",
+               "free_cancellation_until", "refund_if_cancelled_now", "seats"),
+    "buses": ("option", "quote_id", "bus", "bus_type", "from", "to", "departs", "arrives",
+              "duration", "quoted_price", "price_per_person", "price_basis", "indicative",
+              "free_cancellation_until", "refund_if_cancelled_now", "seats"),
+    "cabs": ("option", "quote_id", "cab", "vehicle", "from", "to", "city", "pickup",
+             "drop_off", "ends", "duration", "cars", "quoted_price", "price_per_car",
+             "price_per_person", "price_basis", "indicative", "note",
+             "free_cancellation_until", "refund_if_cancelled_now", "cars_left"),
 }
 
 
@@ -102,6 +113,24 @@ def _table(kind: str, rows: list[dict[str, Any]]) -> str:
                 f"{_cell(r.get('arrives'))} | {_cell(r.get('duration'))} | "
                 f"{_cell(r.get('price_per_person'))} | {_cell(r.get('quoted_price'))} | "
                 f"{_cell(r.get('free_cancellation_until'))} |"
+                for r in rows]
+    elif kind in ("trains", "buses"):
+        what, extra = ("train", "class") if kind == "trains" else ("bus", "bus_type")
+        head = (f"| # | {what.capitalize()} | {'Class' if kind == 'trains' else 'Type'} | "
+                "Departs → Arrives | Duration | Per person | Total | Seats | "
+                "Free cancellation until |")
+        body = [f"| {r['option']} | {_cell(r.get(what))} | {_cell(r.get(extra))} | "
+                f"{_cell(r.get('departs'))} → {_cell(r.get('arrives'))} | "
+                f"{_cell(r.get('duration'))} | {_cell(r.get('price_per_person'))} | "
+                f"{_cell(r.get('quoted_price'))} | {_cell(r.get('seats'))} | "
+                f"{_cell(r.get('free_cancellation_until'))} |" for r in rows]
+    elif kind == "cabs":
+        head = ("| # | Cab | Pickup → Ends | Duration | Cars | Per car | Total | "
+                "Free cancellation until |")
+        body = [f"| {r['option']} | {_cell(r.get('cab'))} | {_cell(r.get('pickup'))} → "
+                f"{_cell(r.get('drop_off') or r.get('ends'))} | {_cell(r.get('duration'))} | "
+                f"{_cell(r.get('cars'))} | {_cell(r.get('price_per_car'))} | "
+                f"{_cell(r.get('quoted_price'))} | {_cell(r.get('free_cancellation_until'))} |"
                 for r in rows]
     elif kind == "stays":
         head = ("| # | Stay | Type | Rating | Per night (each) | Total (all nights) | "
@@ -439,6 +468,14 @@ def plan_trip(out: dict[str, Any]) -> dict[str, Any]:
         parts.append(f"**{title}**")
         parts.append(_table(kind, all_rows) if all_rows else
                      _lines(part.get("message"), *[f"- {a}" for a in part.get("alternatives") or []]))
+    gt = out.get("getting_there")
+    if gt:  # D58: only with include_ground=true
+        brief["getting_there"] = {k: gt[k] for k in (
+            "count", "options", "cheapest", "fastest_door_to_door", "best_balance",
+            "not_available", "message") if k in gt}
+        parts.append("**Getting there**")
+        parts.append(_lines(gt.get("table") or gt.get("message"),
+                            *(gt.get("verdict_lines") or [])))
     pk = out.get("packages") or []
     brief["packages"] = pk
     if pk:
@@ -461,6 +498,9 @@ SHAPERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "search_stays": search,
     "search_activities": search,
     "search_transfers": search,
+    "search_trains": search,
+    "search_buses": search,
+    "search_cabs": search,
     "create_trip": create_trip,
     "change_booking": approve,
     "cancel_booking": approve,

@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from receipts import seed
-from receipts.domain import generate, routes
+from receipts.domain import generate, ground, routes
 from receipts.domain.cities import BY_CODE, LEGACY_CODES, TIER_RANK, CityInfo, distance_km, nearby, resolve_city
 
 TIER_TEXT = {"hub": "major international hub", "major": "major city", "regional": "regional city"}
@@ -116,9 +116,11 @@ def info(city: str, now: datetime, from_city: str | None = None,
         "stay_types": _stay_types(c),
         "things_to_do": _activities(c),
         "transfers": "airport shuttles and private cars: search_transfers",
+        "local_cabs": "rides within the city and 4 h / 8 h rentals: search_cabs",
         "prices": "Indian rupees (INR), sample data",
         "source": "Places, airports and time zones: OurAirports reference data. "
-                  "Flights, stays, tours and transfers: synthetic sample data.",
+                  "Flights, trains, buses, cabs, stays, tours and transfers: synthetic "
+                  "sample data.",
     }
     if from_city:
         o = resolve_city(from_city, "origin city")
@@ -132,6 +134,13 @@ def info(city: str, now: datetime, from_city: str | None = None,
                     + " and ".join(h.name for h in ps[0]) + "." if ps else
                     f"No route from {o.name} in the sample data.")
             out["distance_km_from"] = int(round(distance_km(o, c)))
+            # D58: ground modes, with the same fares and times the searches return
+            ways = ground.estimates(o, c)
+            if ways:
+                out["getting_there_by_ground"] = [
+                    {k: v for k, v in w.items() if not k.startswith("_")} for w in ways]
+                out["getting_there"] += " " + ground.estimates_text(o, c) + (
+                    " Compare them on a date: compare_modes_route.")
     recs = out["worth_adding"]
     near_txt = ("; ".join(f"{r['city']} (~{r['about_hours']:g} h {r['how']}, {r['fits']})"
                           for r in recs[:4])

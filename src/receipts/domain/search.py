@@ -471,3 +471,284 @@ def search_activities(session: Session, *, city: str, date: str, participants: i
 
 def window_note() -> str:
     return f"Sample data covers {window_text()}."  # dates; places: cities.coverage_text()
+
+
+# --- ground transport (D58) ------------------------------------------------------------
+
+GROUND_SORTS = ("price", "departure", "duration")
+CAB_SERVICES = ("intercity", "local_ride", "local_rental")
+GROUND_TOOL = {"train": "search_trains", "bus": "search_buses", "cab": "search_cabs"}
+GROUND_NOUN = {"train": "trains", "bus": "buses", "cab": "intercity cabs"}
+CLASS_ALIASES = {"3A": "3AC", "2A": "2AC", "1A": "1AC", "SLEEPER": "SL", "STANDARD": "STD",
+                 "SECOND": "STD", "2ND": "STD", "1ST": "FIRST"}
+
+
+def _route_inputs(origin: str, destination: str, date: str, passengers: int, now: datetime,
+                  what: str, max_pax: int) -> tuple[CityInfo, CityInfo, date, int]:
+    o = resolve_city(origin, "origin city")
+    d = resolve_city(destination, "destination city")
+    if o.code == d.code:
+        raise DomainError(
+            f"The origin and destination are both {o.name}.",
+            ["Ask the user where they are going",
+             f"For a ride within {o.name}, use search_cabs with kind='local_ride'"])
+    day = parse_day(date, f"{what} date", now)
+    pax = check_count(passengers, "passengers", 1, max_pax)
+    return o, d, day, pax
+
+
+def _other_ways(kind: str, o: CityInfo, d: CityInfo) -> list[str]:
+    """Up to 2 other ways the sample data has from o to d, never one it doesn't."""
+    from receipts.domain import ground
+
+    out = []
+    if routes.has_route(o.code, d.code):
+        out.append(f"Fly: search_flights from {o.name} to {d.name}")
+    for k in ground.KINDS:
+        if k != kind and not ground.why_not(k, o, d):
+            out.append(f"Go by {k}: {GROUND_TOOL[k]} from {o.name} to {d.name}")
+    if not out:
+        out += _hub_suggestions(None, o, d)[:1]  # type: ignore[arg-type]  # p is unused
+    return (out or ["Ask the user about another destination"])[:2]
+
+
+def _sort_ground(offers: list[Offer], sort: str) -> None:
+    if sort == "price":
+        offers.sort(key=lambda x: (x.total_paise, x.starts_at))
+    elif sort == "duration":
+        offers.sort(key=lambda x: (x.attrs.get("duration_min", 0), x.total_paise))
+    else:
+        offers.sort(key=lambda x: (x.starts_at, x.total_paise))
+
+
+def _no_ground(kind: str, every: list[Offer], o: CityInfo, d: CityInfo, day: date, pax: int,
+               now: datetime) -> tuple[str, list[str]]:
+    """Why a valid ground search found nothing, and what would work (D19)."""
+    noun = GROUND_NOUN[kind]
+    when = f"from {o.name} to {d.name} on {day_label(day)}"
+    if not every:
+        alts = []
+        nxt = day + timedelta(days=1)
+        if nxt <= horizon_end(now):
+            alts.append(f"Try {day_label(nxt)}")
+        return f"No {noun} {when} have seats left, or all have departed.", \
+            (alts + _other_ways(kind, o, d))[:2]
+    seated = [x for x in every if x.capacity_left >= pax]
+    if not seated:
+        return (f"No {noun} {when} have {pax} seat(s) free together.",
+                ["Try fewer passengers, or split the group", "Try a nearby date"])
+    cheapest = min(seated, key=lambda x: x.unit_total_paise)
+    have = sorted({x.attrs.get("class") or x.attrs.get("bus_type") for x in seated} - {None})
+    return (f"No {noun} {when} match those filters with {pax} seat(s) free.",
+            [f"Available that day: {', '.join(have)}; the cheapest is "
+             f"{inr(cheapest.unit_total_paise)} per person",
+             "Drop travel_class or max_price_rupees and search again"])
+
+
+def _ground_results(session: Session, kind: str, offers: list[Offer], query: dict[str, Any],
+                    pax: int, now: datetime, row: Any) -> dict[str, Any]:
+    quotes = quote_mod.issue(session, offers, {"search": GROUND_NOUN[kind].split()[-1], **query},
+                             now)
+    results = [{"option": i, **_quote_fields(q),
+                **compact_terms(off.total_paise, off.starts_at, now, _start_tz(off)),
+                **row(off)}
+               for i, (off, q) in enumerate(zip(offers, quotes), start=1)]
+    quote_mod.purge_expired(session, now)
+    return _envelope({"train": "trains", "bus": "buses", "cab": "cabs"}[kind], query, results)
+
+
+def _train_class(raw: str | None) -> str | None:
+    from receipts.domain.ground import CLASS_CODES
+
+    if not raw:
+        return None
+    v = "".join(str(raw).split()).upper()
+    v = CLASS_ALIASES.get(v, v)
+    if v not in CLASS_CODES:
+        raise DomainError(f"travel_class must be one of: {', '.join(CLASS_CODES)}; got '{raw}'.",
+                          ["In India use SL, 3AC, 2AC or 1AC; elsewhere STD or FIRST",
+                           "Leave it out to see every class"])
+    return v
+
+
+def search_trains(session: Session, *, origin: str, destination: str, date: str,
+                  passengers: int, travel_class: str | None, max_price_rupees: float | None,
+                  sort_by: str, limit: int, now: datetime) -> dict[str, Any]:
+    from receipts.domain import ground
+
+    o, d, day, pax = _route_inputs(origin, destination, date, passengers, now, "travel", 9)
+    cls = _train_class(travel_class)
+    max_paise = check_price(max_price_rupees, "max price per person")
+    sort = check_choice(sort_by, "sort_by", GROUND_SORTS)
+    lim = check_limit(limit)
+    query = {
+        "origin": f"{o.name} ({o.code})", "destination": f"{d.name} ({d.code})",
+        "date": day_label(day), "passengers": pax, "sort_by": sort,
+        **({"travel_class": cls} if cls else {}),
+        **({"max_price_per_person": inr(max_paise)} if max_paise else {}),
+    }
+    reason = ground.why_not("train", o, d)
+    if reason:
+        return _envelope("trains", query, [], reason, _other_ways("train", o, d))
+    every = SyntheticProvider(session).ground("train", o.code, d.code, day, now)
+    offers = [x for x in every if x.capacity_left >= pax
+              and (not cls or x.attrs.get("class") == cls)
+              and (max_paise is None or x.unit_total_paise <= max_paise)]
+    if not offers:
+        return _envelope("trains", query, [], *_no_ground("train", every, o, d, day, pax, now))
+    for x in offers:
+        x.units = pax
+    _sort_ground(offers, sort)
+
+    def row(off: Offer) -> dict[str, Any]:
+        a = off.attrs
+        return {
+            "train": f"{a['train_name']} {a['train_no']}",
+            "train_no": a["train_no"],
+            "class": a["class"],
+            "class_name": a["class_name"],
+            "from": o.name, "to": d.name,
+            "departs": local(off.starts_at, o.tz),
+            "arrives": local(off.ends_at, d.tz),
+            "duration": _duration(a.get("duration_min", 0)),
+            "distance_km": a.get("distance_km"),
+            "price_per_person": inr(off.unit_total_paise),
+            "price_basis": _basis(off.total_paise, off.unit_total_paise, pax, "passenger"),
+            "seats": _left(off.capacity_left, "berths" if a.get("berths") else "seats"),
+            "source": a.get("source"),
+        }
+
+    return _ground_results(session, "train", offers[:lim], query, pax, now, row)
+
+
+def search_buses(session: Session, *, origin: str, destination: str, date: str,
+                 passengers: int, max_price_rupees: float | None, sort_by: str, limit: int,
+                 now: datetime) -> dict[str, Any]:
+    from receipts.domain import ground
+
+    o, d, day, pax = _route_inputs(origin, destination, date, passengers, now, "travel", 9)
+    max_paise = check_price(max_price_rupees, "max price per person")
+    sort = check_choice(sort_by, "sort_by", GROUND_SORTS)
+    lim = check_limit(limit)
+    query = {
+        "origin": f"{o.name} ({o.code})", "destination": f"{d.name} ({d.code})",
+        "date": day_label(day), "passengers": pax, "sort_by": sort,
+        **({"max_price_per_person": inr(max_paise)} if max_paise else {}),
+    }
+    reason = ground.why_not("bus", o, d)
+    if reason:
+        return _envelope("buses", query, [], reason, _other_ways("bus", o, d))
+    every = SyntheticProvider(session).ground("bus", o.code, d.code, day, now)
+    offers = [x for x in every if x.capacity_left >= pax
+              and (max_paise is None or x.unit_total_paise <= max_paise)]
+    if not offers:
+        return _envelope("buses", query, [], *_no_ground("bus", every, o, d, day, pax, now))
+    for x in offers:
+        x.units = pax
+    _sort_ground(offers, sort)
+
+    def row(off: Offer) -> dict[str, Any]:
+        a = off.attrs
+        return {
+            "bus": off.title,
+            "operator": a.get("operator"),
+            "bus_type": a.get("bus_type"),
+            "from": o.name, "to": d.name,
+            "departs": local(off.starts_at, o.tz),
+            "arrives": local(off.ends_at, d.tz),
+            "duration": _duration(a.get("duration_min", 0)),
+            "distance_km": a.get("distance_km"),
+            "price_per_person": inr(off.unit_total_paise),
+            "price_basis": _basis(off.total_paise, off.unit_total_paise, pax, "passenger"),
+            "seats": _left(off.capacity_left, "berths" if a.get("berths") else "seats"),
+            "source": a.get("source"),
+        }
+
+    return _ground_results(session, "bus", offers[:lim], query, pax, now, row)
+
+
+def search_cabs(session: Session, *, city: str | None, origin: str | None,
+                destination: str | None, date: str, passengers: int, kind: str,
+                hours: int | None, sort_by: str, limit: int, now: datetime) -> dict[str, Any]:
+    from receipts.domain import ground
+
+    svc = check_choice(kind or "intercity", "kind", CAB_SERVICES)
+    if hours is not None and (svc != "local_rental" or hours not in (4, 8)):
+        raise DomainError(
+            f"hours must be 4 or 8, and only with kind='local_rental'; got {hours!r}.",
+            ["Use kind='local_rental' with hours=4 or hours=8",
+             "Leave hours out to see both rental packages"])
+    pax = check_count(passengers, "passengers", 1, 12)
+    sort = check_choice(sort_by, "sort_by", ("price", "departure"))
+    lim = check_limit(limit)
+    p = SyntheticProvider(session)
+    if svc == "intercity":
+        start = origin or city
+        if not start or not destination:
+            raise DomainError(
+                "An intercity cab needs origin and destination.",
+                ["Pass origin and destination, e.g. origin='Pune', destination='Mumbai'",
+                 "For a cab within one city, use kind='local_ride' or 'local_rental' with city"])
+        o, d, day, pax = _route_inputs(start, destination, date, passengers, now, "travel", 12)
+        query = {"origin": f"{o.name} ({o.code})", "destination": f"{d.name} ({d.code})",
+                 "date": day_label(day), "passengers": pax, "kind": svc, "sort_by": sort}
+        reason = ground.why_not("cab", o, d)
+        if reason:
+            return _envelope("cabs", query, [], reason, _other_ways("cab", o, d))
+        every = p.ground("cab", o.code, d.code, day, now)
+        tz_from, tz_to = o.tz, d.tz
+    else:
+        where = city or destination or origin
+        if not where:
+            raise DomainError("A local cab needs the city.",
+                              ["Pass city, e.g. city='Agra'",
+                               "For a cab between two cities, use kind='intercity'"])
+        c = resolve_city(where)
+        o = d = c
+        day = parse_day(date, "ride date", now)
+        query = {"city": f"{c.name} ({c.code})", "date": day_label(day), "passengers": pax,
+                 "kind": svc, "sort_by": sort, **({"hours": hours} if hours else {})}
+        every = [x for x in p.ground("cab", None, c.code, day, now)
+                 if x.attrs.get("service") == svc
+                 and (hours is None or x.attrs.get("hours") == hours)]
+        tz_from = tz_to = c.tz
+    offers = []
+    for x in every:
+        x.units = ground.cars_needed(pax, int(x.attrs.get("max_per_unit") or 4))
+        if x.capacity_left >= x.units:
+            offers.append(x)
+    if not offers:
+        nxt = day + timedelta(days=1)
+        where_text = (f"from {o.name} to {d.name}" if svc == "intercity" else f"in {o.name}")
+        return _envelope("cabs", query, [],
+                         f"No {svc.replace('_', ' ')} cabs {where_text} on {day_label(day)} "
+                         f"have room for {pax} traveller(s) at a time still ahead.",
+                         [f"Try {day_label(nxt)}" if nxt <= horizon_end(now)
+                          else "Try an earlier date", "Try fewer travellers per booking"])
+    _sort_ground(offers, sort)
+
+    def row(off: Offer) -> dict[str, Any]:
+        a = off.attrs
+        per = int(a.get("max_per_unit") or 4)
+        out: dict[str, Any] = {
+            "cab": off.title,
+            "service": a.get("service"),
+            "vehicle": a.get("vehicle"),
+            **({"from": o.name, "to": d.name, "distance_km": a.get("distance_km")}
+               if svc == "intercity" else {"city": o.name}),
+            "pickup": local(off.starts_at, tz_from),
+            "drop_off" if svc == "intercity" else "ends": local(off.ends_at, tz_to),
+            "duration": _duration(a.get("duration_min", 0)),
+            "cars": off.units,
+            "price_per_car": inr(off.unit_total_paise),
+            "price_per_person": inr(off.total_paise // pax),
+            "price_basis": (f"{inr(off.total_paise)} total for {off.units} car(s), up to "
+                            f"{per} travellers each"),
+            "cars_left": _left(off.capacity_left, "cars"),
+            "source": a.get("source"),
+        }
+        if a.get("two_drivers"):
+            out["note"] = "Long drive: two drivers, allowance included in the price."
+        return out
+
+    return _ground_results(session, "cab", offers[:lim], query, pax, now, row)

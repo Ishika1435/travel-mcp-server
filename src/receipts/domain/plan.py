@@ -87,7 +87,7 @@ def _package(name: str, why: str, picks: list[tuple[str, dict[str, Any] | None]]
 def plan(session: Session, *, origin: str, destination: str, depart: str,
          return_date: str | None, travellers: int, nights: int | None,
          budget_rupees: float | None, style: str, now: datetime,
-         include_transfers: bool = True) -> dict[str, Any]:
+         include_transfers: bool = True, include_ground: bool = False) -> dict[str, Any]:
     pax = check_count(travellers, "travellers", 1, 8)
     sty = check_choice(style or "balanced", "style", STYLES)
     budget = check_price(budget_rupees, "budget")
@@ -149,6 +149,12 @@ def plan(session: Session, *, origin: str, destination: str, depart: str,
             seen.add(key)
             unique.append(p)
 
+    ground = None
+    if include_ground:  # D58: flight vs train vs bus vs cab, the same as compare_modes_route
+        from receipts.domain import modes
+
+        ground = modes.compare_route(session, origin=origin, destination=destination,
+                                     date=out_day.isoformat(), passengers=pax, now=now)
     q = outbound["query"]
     result: dict[str, Any] = {
         "ok": True, "source": "sample data",
@@ -162,6 +168,7 @@ def plan(session: Session, *, origin: str, destination: str, depart: str,
         "activities": _part(acts),
         **({"arrival_transfers": t_in} if t_in else {}),
         **({"departure_transfers": t_out} if t_out else {}),
+        **({"getting_there": ground} if ground else {}),
         "packages": unique,
         "next_step": ("Show the summary and ask which package the user wants. Nothing is "
                       "booked: book the chosen package with book_trip(trip_id, quote_ids) "

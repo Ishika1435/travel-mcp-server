@@ -1211,3 +1211,27 @@ ledger or hashes.
 
 **Trade-off recorded.** 26 tools make the tool list 35 KB (23 KB at D50). It buys fewer calls
 per journey; the net effect per conversation is assistant-side and not measured here.
+
+## D58 Ground transport: trains, buses and cabs (9 Dec 2026, v0.10.0)
+
+**Decision.** Trains, buses and cabs are sample inventory generated on demand like flights
+(D49): one scope per route-day (`GT:`, `GB:`, `GC:`) or city-day for local cabs (`GL:`), from
+the seeded RNG and the cities' fixed records only, stored in `inventory` with the new kinds
+`train`, `bus` and `cab` (migration 0004 widens the kind CHECKs; nothing else changes).
+- Road and rail distance is 1.35 times the straight line (Pune to Agra ~1,400 km).
+- Train: same country with passenger rail, up to 2,500 km; 2 to 4 departures a day. India:
+  SL 0.45-0.55, 3AC 1.10-1.45, 2AC 1.60-2.00, 1AC 2.70-3.40 rupees per km per person, at
+  54-70 km/h by train type (Pune to Agra about 23 h); elsewhere STD and FIRST. Fares are fixed
+  per service, so `destination_info` can quote the same figures from memory.
+- Bus: same country, up to 1,500 km, 40 km/h, 0.9-2.7 rupees per km, mostly evening.
+- Cab: per car (sedan up to 4, SUV up to 6). Intercity: same country, 11-16 rupees per km,
+  50 km/h. The brief says up to about 600 km but also expects a Pune-Agra (1,400 km) cab, so
+  cabs go up to 1,500 km and over 600 km are a long drive with two drivers (allowance
+  included). Local: a ride within the city, or a 4 h / 8 h rental.
+- `compare_modes_route` reuses the searches (same quotes and terms) and adds door-to-door
+  time: flights +2.5 h (as `destination_info`), trains +1 h, buses +45 min, cabs 0. Best
+  balance is the lowest sum of price / cheapest + door-to-door / fastest. `compare_options`
+  is unchanged (one kind).
+
+**Reason.** Copying the flight path keeps quotes, capacity, refunds and receipts identical,
+with no new tables and no special cases beyond labels.

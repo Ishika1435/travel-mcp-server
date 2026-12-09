@@ -203,6 +203,38 @@ class SyntheticProvider:
             for r in self.s.scalars(q.order_by(Inventory.starts_at))
         ]
 
+    def ground(self, kind: str, origin: str | None, destination: str, day: date,
+               after: datetime, min_left: int = 1) -> list[Offer]:
+        """Trains, buses and cabs (D58) from origin to destination on `day` (origin's local
+        day); origin=None: local cabs within `destination`. One unit each: the search sizes
+        units (per traveller, or per car)."""
+        from receipts.domain import ground
+
+        if origin:
+            ground.ensure_route(self.s, kind, origin, destination, [day])
+        else:
+            ground.ensure_local(self.s, destination, [day])
+        lo, hi = day_bounds(day, _tz(origin or destination))
+        q = select(Inventory).where(
+            Inventory.kind == kind,
+            Inventory.city_code == destination,
+            (Inventory.origin_code == origin) if origin else Inventory.origin_code.is_(None),
+            Inventory.starts_at >= lo,
+            Inventory.starts_at < hi,
+            Inventory.starts_at > after,
+            Inventory.capacity_left >= min_left,
+        )
+        return [
+            Offer(
+                kind=kind, product_code=r.product_code, title=r.title,
+                city_code=r.city_code, origin_code=r.origin_code,
+                starts_at=r.starts_at, ends_at=r.ends_at, units=1,
+                lines=[Line(r.id, r.price_paise)], capacity_left=r.capacity_left,
+                attrs=r.attrs,
+            )
+            for r in self.s.scalars(q.order_by(Inventory.starts_at, Inventory.id))
+        ]
+
     def flight_days_with_seats(self, origin, destination, days, passengers, after):
         if not days:
             return {}

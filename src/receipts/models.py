@@ -38,7 +38,7 @@ NAMING = {
     "pk": "pk_%(table_name)s",
 }
 
-KINDS = "kind IN ('flight','stay','activity')"
+KINDS = "kind IN ('flight','stay','activity','train','bus','cab')"  # D58: + ground transport
 
 
 class Base(DeclarativeBase):

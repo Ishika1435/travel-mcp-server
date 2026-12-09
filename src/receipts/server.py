@@ -31,9 +31,11 @@ logging.basicConfig(level=logging.INFO)
 # the tool descriptions is read by the assistant on every turn.
 INSTRUCTIONS = f"""\
 Receipts, Not Promises: plan, book, change and cancel trips by chat, with a verifiable receipt
-for every booking. All inventory is SAMPLE DATA (synthetic flights, stays and activities): never
-present a booking as a real reservation. Cities: {coverage_text()}. Dates: {window_text()}.
-Stays include hotels, resorts, villas, apartments, hostels and homestays.
+for every booking. All inventory is SAMPLE DATA (synthetic flights, trains, buses, cabs, stays
+and activities): never present a booking as a real reservation. Cities: {coverage_text()}.
+Dates: {window_text()}. Stays include hotels, resorts, villas, apartments, hostels and homestays.
+Ground: search_trains, search_buses, search_cabs (intercity or local); compare_modes_route puts
+flight, train, bus and cab for one route in one table. They book like flights.
 Prices are charged in Indian rupees (US$/€/£ figures are indicative only); times are local
 to each city. City and attraction names are real places; prices and availability are not.
 Flow: create_trip -> plan_trip (one call: flights, stays, activities, transfers, packages) or
@@ -270,6 +272,127 @@ def search_transfers(
     )), detail)
 
 
+PassengersArg = Annotated[int, Field(description="Number of travellers, 1 to 9.")]
+GroundSortArg = Annotated[str, Field(description=(
+    "'price' (cheapest first), 'departure' (earliest first) or 'duration' (quickest first)."))]
+
+
+@mcp.tool(
+    description=(
+        "Find trains between two cities in the same country on one date. India: classes SL, "
+        "3AC, 2AC, 1AC (price per person, berths left per class); elsewhere STD or FIRST. Each "
+        "option is one train in one class, with local departure and arrival times. Books, "
+        "changes and cancels like a flight. " + SEARCH_TERMS
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def search_trains(
+    origin: CityArg,
+    destination: CityArg,
+    date: DateArg,
+    passengers: PassengersArg = 1,
+    travel_class: Annotated[str | None, Field(description=(
+        "Optional: SL, 3AC, 2AC or 1AC (India); STD or FIRST elsewhere."))] = None,
+    max_price_rupees: Annotated[
+        float | None, Field(description="Optional highest fare per person, in rupees.")
+    ] = None,
+    sort_by: GroundSortArg = "price",
+    limit: LimitArg = 5,
+    detail: DetailArg = "brief",
+) -> dict[str, Any]:
+    ratelimit.check()
+    return brief.shape("search_trains", _timed(lambda s: search.search_trains(
+        s, origin=origin, destination=destination, date=date, passengers=passengers,
+        travel_class=travel_class, max_price_rupees=max_price_rupees, sort_by=sort_by,
+        limit=limit, now=_now(),
+    )), detail)
+
+
+@mcp.tool(
+    description=(
+        "Find intercity buses between two cities in the same country on one date (up to about "
+        "1,500 km): AC sleeper, AC seater or non-AC seater, price per person, mostly evening "
+        "departures. " + SEARCH_TERMS
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def search_buses(
+    origin: CityArg,
+    destination: CityArg,
+    date: DateArg,
+    passengers: PassengersArg = 1,
+    max_price_rupees: Annotated[
+        float | None, Field(description="Optional highest fare per person, in rupees.")
+    ] = None,
+    sort_by: GroundSortArg = "price",
+    limit: LimitArg = 5,
+    detail: DetailArg = "brief",
+) -> dict[str, Any]:
+    ratelimit.check()
+    return brief.shape("search_buses", _timed(lambda s: search.search_buses(
+        s, origin=origin, destination=destination, date=date, passengers=passengers,
+        max_price_rupees=max_price_rupees, sort_by=sort_by, limit=limit, now=_now(),
+    )), detail)
+
+
+@mcp.tool(
+    description=(
+        "Find cabs, priced per car (sedan up to 4 travellers, SUV up to 6). kind='intercity' "
+        "(default): origin to destination in the same country, door to door. "
+        "kind='local_ride': a ride within one city (city). kind='local_rental': a car with "
+        "driver for 4 or 8 hours in one city. " + SEARCH_TERMS
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def search_cabs(
+    date: DateArg,
+    origin: Annotated[str | None, Field(description="For intercity: the start city.")] = None,
+    destination: Annotated[str | None, Field(description="For intercity: the end city.")] = None,
+    city: Annotated[str | None, Field(description="For local_ride or local_rental: the city.")] = None,
+    passengers: Annotated[int, Field(description="Number of travellers, 1 to 12.")] = 1,
+    kind: Annotated[str, Field(description="'intercity', 'local_ride' or 'local_rental'.")] = "intercity",
+    hours: Annotated[int | None, Field(description="Only for local_rental: 4 or 8.")] = None,
+    sort_by: Annotated[str, Field(description="'price' (cheapest first) or 'departure'.")] = "price",
+    limit: LimitArg = 5,
+    detail: DetailArg = "brief",
+) -> dict[str, Any]:
+    ratelimit.check()
+    return brief.shape("search_cabs", _timed(lambda s: search.search_cabs(
+        s, city=city, origin=origin, destination=destination, date=date,
+        passengers=passengers, kind=kind, hours=hours, sort_by=sort_by, limit=limit,
+        now=_now(),
+    )), detail)
+
+
+@mcp.tool(
+    description=(
+        "Compare every way from one city to another on one date in ONE table: flight "
+        "(cheapest and fastest), train (cheapest class and fastest), bus (cheapest) and "
+        "intercity cab, with departure, arrival, travel time, door-to-door time (airports and "
+        "stations included), total for all travellers and per person. Ends with Cheapest, "
+        "Fastest door-to-door and Best balance, each with its reason. Every option has a "
+        "quote_id; nothing is booked. To rank quotes of one kind, use compare_options."
+    ),
+    annotations=READ_ONLY,
+)
+@safe_tool
+def compare_modes_route(
+    origin: CityArg,
+    destination: CityArg,
+    date: DateArg,
+    passengers: PassengersArg = 1,
+) -> dict[str, Any]:
+    from receipts.domain import modes
+
+    ratelimit.check()
+    return _timed(lambda s: modes.compare_route(
+        s, origin=origin, destination=destination, date=date, passengers=passengers,
+        now=_now()))
+
+
 @mcp.tool(
     description=(
         "Overview of a destination, from memory and instantly: country, airports, local time, "
@@ -315,6 +438,9 @@ def plan_trip(
     include_transfers: Annotated[bool, Field(description=(
         "Add airport transfers timed to the flights (default true).")) ] = True,
     detail: DetailArg = "brief",
+    include_ground: Annotated[bool, Field(description=(
+        "Also add 'Getting there': flight vs train vs bus vs cab for the outbound date, as "
+        "compare_modes_route (default false).")) ] = False,
 ) -> dict[str, Any]:
     from receipts.domain import plan
 
@@ -323,6 +449,7 @@ def plan_trip(
         s, origin=origin, destination=destination, depart=depart, return_date=return_date,
         travellers=travellers, nights=nights, budget_rupees=budget_rupees, style=style,
         now=_now(), include_transfers=bool(include_transfers),
+        include_ground=bool(include_ground),
     )), detail)
 
 
