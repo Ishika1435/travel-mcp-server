@@ -186,7 +186,7 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
 ## Tests
 
 - **Unit tests** run on a real Postgres in GitHub Actions on every push (`pytest tests/unit`):
-  448 tests (447 pass; 1 skips itself when the seed has no matching activity), including:
+  472 tests (471 pass; 1 skips itself when the seed has no matching activity), including:
   - receipt chains and tamper checks
   - capacity races (8 trips for the last seat)
   - stale and duplicate approvals
@@ -197,7 +197,7 @@ tool, and is tested on CI Postgres (`tests/unit/test_reseed.py`).
   - whole-trip booking all-or-nothing and retries, cancellation refunds exact even when the
     regret-window limit changes them, a changed refund aborting everything
   - a regression test for each bug found in manual testing of 0.8.0 (D53)
-- **Scenario tests** (41, covering S1 to S8 (S8: plan, book_trip, itinerary, break, repair, cancel_trip, verify), D40, the audit fixes, the live-test fixes, `compare_options` and `split_costs`) run on throwaway trips that reset
+- **Scenario tests** (44, covering S1 to S9 (S8: plan, book_trip, itinerary, break, repair, cancel_trip, verify; S9: trains, buses, cabs, compare_modes_route, booking a train and a cab), D40, the audit fixes, the live-test fixes, `compare_options` and `split_costs`) run on throwaway trips that reset
   themselves.
   - On every CI run, the job `scenarios-local` runs them against the commit's own server,
     started inside the runner, before anything is deployed.
