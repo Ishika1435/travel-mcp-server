@@ -83,6 +83,9 @@ async def test_book_a_train_and_a_cab_then_cancel_with_refund_and_receipts(mcp_u
             assert set(booked) == {"train", "cab"}
             assert train["train_no"] in booked["train"]["what"] and "3AC" in booked["train"]["what"]
             assert "car(s)" in booked["cab"]["what"]
+            tail = done["summary"].splitlines()[-3:]  # v0.10.1: the Receipts block ends it
+            assert tail[0] == "Receipts" and "/receipt/rc_" in tail[1] and "/receipt/rc_" in tail[2]
+            assert f"- Train {train['train_no']}: " in done["summary"]
 
             it = await call(client, "get_itinerary", {"trip_id": trip_id})
             assert it["ok"] and "🚆" in it["summary"] and "🚕" in it["summary"], it
@@ -98,6 +101,8 @@ async def test_book_a_train_and_a_cab_then_cancel_with_refund_and_receipts(mcp_u
             out = await call(client, "cancel_booking", {"trip_id": trip_id,
                                                         "preview_id": pv["preview_id"]})
             assert out["ok"] and out["refund"] == train["quoted_price"], out
+            assert out["summary"].splitlines()[-2] == "Receipts"
+            assert out["summary"].splitlines()[-1].startswith(f"- Train {train['train_no']}: ")
 
             ledger = await call(client, "get_ledger", {"trip_id": trip_id})
             assert ledger["receipt_chain"] == "intact"

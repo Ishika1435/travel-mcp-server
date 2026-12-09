@@ -14,6 +14,8 @@ from typing import Any, Callable
 
 DETAIL_CHOICES = ("brief", "full")
 SHOW = "Show `summary` to the user as it is; add nothing technical unless they ask."
+SHOW_RECEIPTS = ("Show `summary` to the user as it is, ending with its Receipts block (one link "
+                 "per line); add nothing technical unless they ask.")
 
 
 def wants_full(detail: str | None) -> bool:
@@ -58,6 +60,69 @@ def _receipt_line(r: dict[str, Any] | None) -> str:
     if not r:
         return ""
     return f"Receipt {r['receipt_id']} (#{r['number']}) ✓ verified · {r['page']}"
+
+
+# --- the Receipts block (v0.10.1): one short name and link per item, at the very end ---
+
+# Property words in stay titles (generate.PROPERTY_TYPES, HOTEL_STYLES, seed.HOTEL_TIERS),
+# longest first, and the plain word for each.
+_STAY_WORDS = (("Resort & Spa", "resort"), ("Palace Hotel", "hotel"), ("Grand Hotel", "hotel"),
+               ("Boutique Hotel", "hotel"), ("Apartments", "apartment"), ("Villas", "villa"),
+               ("Homestay", "homestay"), ("Hostel", "hostel"), ("Residency", "hotel"),
+               ("Suites", "hotel"), ("Palace", "hotel"), ("Grand", "hotel"), ("Hotel", "hotel"),
+               ("Inn", "inn"))
+
+
+def _title(what: str, *cuts: str) -> str:
+    for cut in cuts:
+        if cut in what:
+            return what.split(cut)[0]
+    return what
+
+
+def short_name(kind: str | None, what: str | None) -> str:
+    """'Train 22580', 'Tokyo hostel', 'Cab, airport to city', from a booking's kind and the
+    `what` line every booking reply already has (booking.describe)."""
+    import re
+
+    w = what or ""
+    if kind == "train":
+        m = re.search(r"\b(\d{5})\b", w)
+        return f"Train {m.group(1)}" if m else "Train"
+    if kind == "flight":
+        return f"Flight {_title(w, ' from ').split()[-1]}" if w else "Flight"
+    route = re.search(r" from (.+?) to (.+?) for ", w)
+    if kind == "bus":
+        return f"Bus, {route.group(1)} to {route.group(2)}" if route else "Bus"
+    if kind == "cab":
+        m = re.search(r"cab, (.+?) \(per car", w)
+        if m:
+            return f"Cab, {m.group(1)}"
+        m = re.search(r"cab ride within (.+?),", w)
+        if m:
+            return f"Cab ride, {m.group(1)}"
+        m = re.search(r"cab rental in (.+?), (\d+) hours", w)
+        return f"Cab rental, {m.group(1)} ({m.group(2)} h)" if m else "Cab"
+    if kind == "stay":
+        title = _title(w, " for ")
+        for word, plain in _STAY_WORDS:
+            if f" {word} " in f" {title} ":
+                city = f" {title} ".split(f" {word} ", 1)[1].strip()
+                return f"{city} {plain}" if city else title
+        return title
+    title = _title(w, " for ")
+    if "airport" in title and ("shuttle" in title.lower() or "car" in title.lower()):
+        vehicle = "Shuttle" if "shuttle" in title.lower() else "Cab"
+        way = "airport to city" if re.search(r"airport to central", title) else "city to airport"
+        return f"{vehicle}, {way}"
+    words = title.split()
+    return " ".join(words[:5]) + ("…" if len(words) > 5 else "")
+
+
+def _receipts_block(items: list[tuple[str | None, str | None, str | None]]) -> str | None:
+    """(kind, what, page) per item -> 'Receipts' and one '- name: link' line each."""
+    lines = [f"- {short_name(k, w)}: {page}" for k, w, page in items if page]
+    return "\n".join(["Receipts", *lines]) if lines else None
 
 
 def _warnings(out: dict[str, Any]) -> list[str]:
@@ -248,8 +313,9 @@ def book_step2(out: dict[str, Any]) -> dict[str, Any]:
          if t else None),
         f"- Booking {b.get('booking_id')} · {_receipt_line(r)}",
         _email_line(out.get("email")),
-        *_warnings(out))
-    brief["next_step"] = SHOW
+        *_warnings(out),
+        _receipts_block([(b.get("kind"), b.get("what"), (r or {}).get("page"))]))
+    brief["next_step"] = SHOW_RECEIPTS
     return brief
 
 
@@ -273,8 +339,9 @@ def approve(out: dict[str, Any]) -> dict[str, Any]:
         f"- {_receipt_line(r)}",
         _email_line(out.get("email")),
         *(f"- {out[k]}" for k in ("disruptions_closed", "disruptions_open") if out.get(k)),
-        *_warnings(out))
-    brief["next_step"] = SHOW
+        *_warnings(out),
+        _receipts_block([(b.get("kind"), b.get("what"), (r or {}).get("page"))]))
+    brief["next_step"] = SHOW_RECEIPTS
     return brief
 
 
@@ -408,8 +475,10 @@ def book_trip(out: dict[str, Any]) -> dict[str, Any]:
           for i in out.get("items") or []],
         f"- {_money_line(out)}",
         *([f"- Emails: {out['email_text']}"] if out.get("email_text") else []),
-        *_warnings(out))
-    brief["next_step"] = SHOW
+        *_warnings(out),
+        _receipts_block([(i.get("kind"), i.get("what"), i.get("page"))
+                         for i in out.get("items") or []]))
+    brief["next_step"] = SHOW_RECEIPTS
     return brief
 
 
@@ -430,8 +499,10 @@ def cancel_trip(out: dict[str, Any]) -> dict[str, Any]:
         f"**{out.get('message')}**",
         *[f"- {i['what']} · refund {i['refund']} · receipt {i['receipt_id']} ✓"
           for i in out.get("items") or []],
-        f"- {_money_line(out)}")
-    brief["next_step"] = SHOW
+        f"- {_money_line(out)}",
+        _receipts_block([(i.get("kind"), i.get("what"), i.get("page"))
+                         for i in out.get("items") or []]))
+    brief["next_step"] = SHOW_RECEIPTS
     return brief
 
 
