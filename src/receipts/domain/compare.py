@@ -49,7 +49,11 @@ WEIGHTS: dict[str, dict[str, float]] = {
 PRIORITIES = tuple(WEIGHTS)
 COMPONENTS = {"flight": ("price", "time", "budget"),
               "stay": ("price", "rating", "budget"),
-              "activity": ("price", "time", "rating", "budget")}
+              "activity": ("price", "time", "rating", "budget"),
+              # D58: ground transport compares like flights (no ratings)
+              "train": ("price", "time", "budget"),
+              "bus": ("price", "time", "budget"),
+              "cab": ("price", "time", "budget")}
 # The component each priority is about. A priority whose component the kind lacks (rating for
 # flights, time for stays) is never offered as a condition (D47).
 FOCUS = {"cheapest": "price", "earliest": "time", "best_rated": "rating", "balanced": None}
@@ -115,7 +119,7 @@ def _load(session: Session, ids: list[str], now: datetime) -> list[Option]:
             select(Inventory).join(QuoteLine, QuoteLine.inventory_id == Inventory.id)
             .where(QuoteLine.quote_id == q.id).order_by(Inventory.starts_at)).all()
         first = inv[0]
-        if q.kind == "flight":
+        if first.origin_code:  # flights, trains, buses, intercity cabs (D58)
             what = (f"{first.title}, {BY_CODE[first.origin_code].name} to "
                     f"{BY_CODE[first.city_code].name}")
         elif q.kind == "stay":

@@ -1,6 +1,6 @@
 [project]
 name = "receipts"
-version = "0.9.0"
+version = "0.10.0"
 description = "Receipts, Not Promises: a travel MCP server where every action returns a receipt read back from the database."
 requires-python = ">=3.12"
 dependencies = [

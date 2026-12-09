@@ -29,7 +29,7 @@ from receipts.domain.cities import BY_CODE
 from receipts.domain.formatting import (
     check_choice, check_count, day_label, horizon_end, inr, ist, ist_time,
 )
-from receipts.domain.itinerary import first_night, is_late_arrival, lands_for_stay
+from receipts.domain.itinerary import ARRIVALS, first_night, is_late_arrival, lands_for_stay
 from receipts.domain.inventory import Offer, SyntheticProvider
 from receipts.domain.ledger import Totals, totals
 from receipts.domain.policy import Refund, refund_for
@@ -145,8 +145,9 @@ def _children(views: dict[str, View], item_id: str) -> list[str]:
 
 
 def _flights_into(views: dict[str, View], city: str) -> list[View]:
+    """Live arrivals into the city: flights, and trains and buses (D58)."""
     return [v for v in views.values()
-            if v.item.kind == "flight" and v.state == "live" and v.item.city_code == city]
+            if v.item.kind in ARRIVALS and v.state == "live" and v.item.city_code == city]
 
 
 def _stay_risk(stay: View, root: View, views: dict[str, View]) -> str | None:
@@ -406,6 +407,12 @@ def _break(session: Session, trip_id: str, booking_id: str, k: str, delay_hours:
              "Break one of the confirmed bookings instead"],
         )
     need = KIND_OF[k]
+    if b.kind not in KIND_OF.values():  # D58: trains, buses and cabs can't be broken (yet)
+        raise DomainError(
+            f"break_my_trip simulates flight, stay and activity disruptions only; {b.id} is a "
+            f"{b.kind}. Nothing was changed.",
+            ["Break a flight, stay or activity booking of this trip instead",
+             f"To drop this {b.kind}, use preview_change with action='cancel'"])
     if b.kind != need:
         fits = [x for x, v in KIND_OF.items() if v == b.kind]
         raise DomainError(
@@ -912,7 +919,7 @@ def find_repairs(session: Session, trip_id: str, now: datetime) -> dict[str, Any
     # stays, then activities, each by start time. A stay always comes before the activities
     # that depend on it.
     rank = {"flight": 0, "stay": 1, "activity": 2}
-    steps.sort(key=lambda s: (rank[s["kind"]], s["_starts"]))
+    steps.sort(key=lambda s: (rank.get(s["kind"], 0), s["_starts"]))
     for i, s in enumerate(steps, start=1):
         del s["_starts"]
         s["step"] = i

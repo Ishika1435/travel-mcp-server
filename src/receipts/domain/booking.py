@@ -33,8 +33,10 @@ from receipts.models import (
 
 MAX_ITEMS = 50  # D6
 CONFIRM_TTL = timedelta(minutes=15)  # D40
-UNIT_NOUN = {"flight": "seat", "stay": "room", "activity": "spot"}
-SEARCH_TOOL = {"flight": "search_flights", "stay": "search_stays", "activity": "search_activities"}
+UNIT_NOUN = {"flight": "seat", "stay": "room", "activity": "spot", "train": "seat",
+             "bus": "seat", "cab": "car"}
+SEARCH_TOOL = {"flight": "search_flights", "stay": "search_stays", "activity": "search_activities",
+               "train": "search_trains", "bus": "search_buses", "cab": "search_cabs"}
 
 
 def _id(prefix: str) -> str:
@@ -275,7 +277,9 @@ def _book(session: Session, *, trip_id: str, quote_id: str, confirmation_id: str
 
 
 PEOPLE = {"flight": ("passengers", "passenger(s)"), "stay": ("guests", "guest(s)"),
-          "activity": ("participants", "participant(s)")}
+          "activity": ("participants", "participant(s)"),
+          "train": ("passengers", "passenger(s)"), "bus": ("passengers", "passenger(s)"),
+          "cab": ("passengers", "traveller(s)")}
 
 
 def traveller_mismatch(trip: Trip, quote: Quote) -> str | None:
@@ -338,7 +342,7 @@ def request_confirmation(session: Session, *, trip_id: str, quote_id: str,
         "price": inr(price),
         "source": "sample data",
     }
-    if quote.kind == "flight":
+    if inv[0].origin_code:  # flights, trains, buses, intercity cabs (D58)
         details["from_to"] = (f"{BY_CODE[inv[0].origin_code].name} to "
                               f"{BY_CODE[inv[0].city_code].name}")
     else:
@@ -427,7 +431,9 @@ def soon_warning(terms: dict[str, Any], price_paise: int, starts: datetime,
 
 def _label(quote: Quote, inv: list[Any]) -> str:
     first = inv[0]
-    if quote.kind == "flight":
+    if quote.kind == "cab":  # D58: per car; the title names the vehicle and the route
+        return f"{first.title}, {quote.units} car(s)"
+    if quote.kind in ("flight", "train", "bus"):  # D58: the title has train number and class
         return (f"{first.title}, {BY_CODE[first.origin_code].name} to "
                 f"{BY_CODE[first.city_code].name}, {quote.units} passenger(s)")
     if quote.kind == "stay":
@@ -494,7 +500,9 @@ def describe(b: dict[str, Any]) -> str:
     """One line for a booking snapshot. Only the matching kind is formatted: stays and
     activities have no origin_code."""
     item, units = b["item"], b["lines"][0]["units"]
-    if b["kind"] == "flight":
+    if b["kind"] == "cab":  # D58: the title already says the vehicle, route or city
+        return f"{item['title']} for {units} car(s)"
+    if b["kind"] in ("flight", "train", "bus"):
         return (f"{item['title']} from {BY_CODE[item['origin_code']].name} to "
                 f"{BY_CODE[item['city_code']].name} for {units} passenger(s)")
     if b["kind"] == "stay":

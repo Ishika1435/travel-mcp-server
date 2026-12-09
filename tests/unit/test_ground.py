@@ -206,3 +206,138 @@ def test_plan_trip_adds_getting_there_only_when_asked(db, now):
     assert "getting_there" not in plain
     with_ground = plan.plan(db, **args, include_ground=True)
     assert {o["kind"] for o in with_ground["getting_there"]["options"]} >= {"train", "bus"}
+
+
+# --- booking (Phase 2): trains and cabs book, change, cancel and refund like flights ----
+
+
+def _trip(db, now, budget=200000):
+    from receipts.domain import trips
+    from receipts.models import Receipt
+
+    rid = trips.create(db, budget_rupees=budget, travellers=2, home_city="Pune", label=None,
+                       preferences=None, now=now)
+    return db.get(Receipt, rid).trip_id
+
+
+def _book(db, now, trip_id, quote_id):
+    from twostep import confirm_and_book
+
+    from receipts.models import Receipt
+
+    rid, _ = confirm_and_book(db, trip_id=trip_id, quote_id=quote_id, now=now)
+    return db.get(Receipt, rid)
+
+
+def _trains(db, now, **kw):
+    return search.search_trains(db, origin="Pune", destination="Agra", travel_class=kw.pop(
+        "travel_class", "3AC"), max_price_rupees=None, **{**_common(now), **kw})["results"]
+
+
+def test_book_a_train_shows_number_and_class_everywhere(db, now):
+    from receipts.domain import booking, itinerary_view, receipt_text, trips
+
+    trip_id = _trip(db, now)
+    opt = _trains(db, now)[0]
+    step1 = booking.request_confirmation(db, trip_id=trip_id, quote_id=opt["quote_id"], now=now)
+    assert step1["details"]["kind"] == "train" and step1["details"]["from_to"] == "Pune to Agra"
+    assert opt["train_no"] in step1["details"]["what"] and "3AC" in step1["details"]["what"]
+    r = _book(db, now, trip_id, opt["quote_id"])
+    out = booking.reply(db, r.id, False)
+    assert out["ok"] and out["booking"]["kind"] == "train"
+    assert opt["train_no"] in out["booking"]["what"] and "Pune to Agra" in out["booking"]["what"]
+    assert "IST" in out["booking"]["starts"]
+    text = receipt_text.receipt_text(db, r.id)
+    assert opt["train_no"] in text and "3AC (AC 3-tier)" in text and "2 passenger(s)" in text
+    it = itinerary_view.itinerary(db, trip_id)
+    assert "🚆" in it["summary"] and "arrives" in it["summary"] and opt["train_no"] in it["summary"]
+    summ = trips.summary(db, trip_id, now)
+    assert summ["items"][0]["kind"] == "train" and summ["items"][0]["cancellation"]
+
+
+def test_cancel_a_train_refunds_in_full_and_the_chain_holds(db, now):
+    from receipts.domain import changes, trips
+    from receipts.domain import receipts as rc
+
+    trip_id = _trip(db, now)
+    opt = _trains(db, now)[0]
+    r = _book(db, now, trip_id, opt["quote_id"])
+    pv = changes.preview(db, trip_id=trip_id, booking_id=r.booking_id, action="cancel",
+                         new_quote_id=None, now=now)
+    assert pv["refund"] == opt["quoted_price"]  # 48+ hours ahead (and in the regret window)
+    rid, dup = changes.approve(db, trip_id=trip_id, preview_id=pv["preview_id"],
+                               action="cancel", now=now)
+    assert not dup
+    out = changes.reply(db, rid, False)
+    assert out["ok"] and out["refund"] == opt["quoted_price"] and opt["train_no"] in out["message"]
+    led = trips.ledger(db, trip_id)
+    assert [e["type"] for e in led["entries"]] == ["charge", "refund"]
+    assert led["receipt_chain"] == "intact" and led["trip_total"] == "₹0"
+    for x in led["receipts"]:
+        assert rc.verify(db, x["receipt_id"])["valid"]
+
+
+def test_change_a_train_to_another_class(db, now):
+    from receipts.domain import changes
+
+    trip_id = _trip(db, now)
+    first = _trains(db, now)[0]
+    r = _book(db, now, trip_id, first["quote_id"])
+    other = _trains(db, now, travel_class="2AC")[0]
+    pv = changes.preview(db, trip_id=trip_id, booking_id=r.booking_id, action="change",
+                         new_quote_id=other["quote_id"], now=now)
+    rid, _ = changes.approve(db, trip_id=trip_id, preview_id=pv["preview_id"], action="change",
+                             now=now)
+    assert "2AC" in changes.reply(db, rid, False)["booking"]["what"]
+    with pytest.raises(DomainError) as e:
+        changes.preview(db, trip_id=trip_id, booking_id=r.booking_id, action="change",
+                        new_quote_id=None, now=now)
+    assert "already replaced" in e.value.message
+
+
+def test_book_a_local_cab_and_a_bus(db, now):
+    from receipts.domain import booking, itinerary_view
+
+    trip_id = _trip(db, now)
+    cab = search.search_cabs(db, city="Agra", origin=None, destination=None, kind="local_rental",
+                             hours=4, **_common(now))["results"][0]
+    r = _book(db, now, trip_id, cab["quote_id"])
+    out = booking.reply(db, r.id, False)
+    assert out["booking"]["kind"] == "cab" and "for 1 car(s)" in out["booking"]["what"]
+    assert "4 hours" in out["booking"]["what"]
+    bus = search.search_buses(db, origin="Pune", destination="Agra", max_price_rupees=None,
+                              **_common(now))["results"][0]
+    rb = _book(db, now, trip_id, bus["quote_id"])
+    assert "bus" in booking.reply(db, rb.id, False)["booking"]["what"]
+    s = itinerary_view.itinerary(db, trip_id)["summary"]
+    assert "🚕" in s and "🚌" in s
+
+
+def test_a_stay_depends_on_the_train_that_gets_there(db, now):
+    from receipts.models import TripItem
+
+    trip_id = _trip(db, now)
+    train = _trains(db, now)[0]
+    rt = _book(db, now, trip_id, train["quote_id"])
+    stay = search.search_stays(db, city="Agra", check_in="2026-12-30", check_out="2027-01-01",
+                               guests=2, max_price_per_night_rupees=None, min_rating=None,
+                               sort_by="price", limit=1, now=now)["results"][0]
+    rs = _book(db, now, trip_id, stay["quote_id"])
+    t_item = db.query(TripItem).filter_by(booking_id=rt.booking_id).one()
+    s_item = db.query(TripItem).filter_by(booking_id=rs.booking_id).one()
+    assert t_item.depends_on is None and s_item.depends_on == t_item.id
+
+
+def test_compare_options_ranks_trains_and_break_my_trip_refuses_them(db, now):
+    from receipts.domain import compare, disruptions
+
+    trip_id = _trip(db, now)
+    opts = _trains(db, now, travel_class=None)
+    out = compare.compare(db, trip_id=trip_id, quote_ids=[o["quote_id"] for o in opts[:3]],
+                          priority="cheapest", now=now)
+    assert out["ok"] and out["best"]["quote_id"] == opts[0]["quote_id"]
+    r = _book(db, now, trip_id, opts[0]["quote_id"])
+    with pytest.raises(DomainError) as e:
+        disruptions.break_trip(db, trip_id=trip_id, booking_id=r.booking_id,
+                               kind="flight_cancelled", delay_hours=None, now=now)
+    assert "flight, stay and activity disruptions only" in e.value.message

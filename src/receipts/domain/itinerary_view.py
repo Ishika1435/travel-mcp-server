@@ -14,11 +14,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from receipts.domain import trips
+from receipts.domain.itinerary import MOVES
 from receipts.domain.cities import BY_CODE
 from receipts.domain.formatting import day_label, inr, local_day, local_time
 from receipts.models import Booking, TripItem
 
-ICON = {"flight": "✈", "stay": "🏨", "activity": "📍"}
+ICON = {"flight": "✈", "stay": "🏨", "activity": "📍", "train": "🚆", "bus": "🚌", "cab": "🚕"}
 
 
 def _tz(code: str | None) -> str:
@@ -32,7 +33,7 @@ def itinerary(session: Session, trip_id: str) -> dict[str, Any]:
         select(TripItem, Booking).join(Booking, Booking.id == TripItem.booking_id, isouter=True)
         .where(TripItem.trip_id == t.id, TripItem.status != "cancelled")
         .order_by(TripItem.starts_at)).all()
-    origins = trips._flight_origins(session, [b.id for i, b in rows if b and i.kind == "flight"])
+    origins = trips._flight_origins(session, [b.id for i, b in rows if b and i.kind in MOVES])
     days: dict[date, list[dict[str, Any]]] = {}
     nights: set[date] = set()
     first_arrival: date | None = None
@@ -45,11 +46,13 @@ def itinerary(session: Session, trip_id: str) -> dict[str, Any]:
         city = BY_CODE.get(item.city_code)
         base = {"kind": item.kind, "what": item.label, "status": item.status,
                 "booking_id": b.id if b else None, "price": inr(b.total_paise) if b else None}
-        if item.kind == "flight":
+        if item.kind == "flight" or (item.kind in MOVES and b is not None
+                                     and origins.get(b.id)):  # D58: + trains, buses, cabs
             o_tz, d_tz = _tz(origins.get(b.id) if b else None), _tz(item.city_code)
             dep_day = local_day(item.starts_at, o_tz)
+            verb = "lands" if item.kind == "flight" else "arrives"
             add(dep_day, {**base, "_at": item.starts_at, "time": local_time(item.starts_at, o_tz),
-                          "note": f"lands {local_time(item.ends_at, d_tz)}"
+                          "note": f"{verb} {local_time(item.ends_at, d_tz)}"
                                   + (f" on {day_label(local_day(item.ends_at, d_tz))}"
                                      if local_day(item.ends_at, d_tz) != dep_day else "")})
             arr = local_day(item.ends_at, d_tz)

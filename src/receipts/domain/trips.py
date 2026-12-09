@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from receipts.domain import receipts as rc
 from receipts.domain.cities import BY_CODE, resolve_city
 from receipts.domain.formatting import check_count, inr, ist, item_times
+from receipts.domain.itinerary import MOVES
 from receipts.domain.ledger import totals
 from receipts.errors import DomainError
 from receipts.models import Booking, LedgerEntry, Receipt, Trip, TripItem
@@ -130,7 +131,7 @@ def summary(session: Session, trip_id: str, now: datetime | None = None) -> dict
         .where(TripItem.trip_id == t.id)
         .order_by(TripItem.starts_at)
     ).all()
-    origins = _flight_origins(session, [b.id for i, b, _ in rows if b and i.kind == "flight"])
+    origins = _flight_origins(session, [b.id for i, b, _ in rows if b and i.kind in MOVES])
     items = []
     for item, booking, receipt_id in rows:
         entry = {

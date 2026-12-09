@@ -19,7 +19,7 @@ from receipts.domain import capacity, disruptions, itinerary, trips
 from receipts.domain import quotes as quote_mod
 from receipts.domain import receipts as rc
 from receipts.domain.booking import (
-    busy_approving, _id, _label, _receipt_text, _sold_out, booking_view, describe, receipt_line,
+    SEARCH_TOOL, busy_approving, _id, _label, _receipt_text, _sold_out, booking_view, describe, receipt_line,
     receipt_view, started_error, write_next_step,
 )
 from receipts.domain.formatting import check_choice, inr, ist
@@ -85,8 +85,8 @@ def preview(session: Session, *, trip_id: str, booking_id: str, action: str,
         if not new_quote_id:
             raise DomainError(
                 "To change a booking I need new_quote_id: the quote for what it should become.",
-                [f"Run {'search_' + ('flights' if b.kind == 'flight' else b.kind + 's')} for the "
-                 "new option, then call preview_change again with its quote_id",
+                [f"Run {SEARCH_TOOL[b.kind]} for the new option, then call preview_change "
+                 "again with its quote_id",
                  "Use action='cancel' to cancel it instead"],
             )
         q = quote_mod.get_valid_quote(session, new_quote_id, now)

@@ -93,7 +93,8 @@ def get_valid_quote(session: Session, quote_id: str, now: datetime) -> Quote:
     if q is None:
         raise DomainError(
             f"I don't recognise the quote_id '{quote_id}'. Quote ids come from "
-            "search_flights, search_stays or search_activities and look like q_ABC123...",
+            "a search (search_flights, search_stays, search_activities, search_trains, "
+            "search_buses or search_cabs) and look like q_ABC123...",
             ["Run the search again to get a fresh quote_id",
              "Check the quote_id was copied exactly"],
         )

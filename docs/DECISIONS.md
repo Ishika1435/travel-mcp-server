@@ -1233,5 +1233,14 @@ the seeded RNG and the cities' fixed records only, stored in `inventory` with th
   balance is the lowest sum of price / cheapest + door-to-door / fastest. `compare_options`
   is unchanged (one kind).
 
+- Booking: book_item, book_trip, preview_change, change_booking, cancel_booking, cancel_trip,
+  the summary, ledger, receipts and split_costs need only labels: the title carries the train
+  number and class, the bus type or the cab vehicle; cabs are counted in cars. The sample
+  refund policy is the same (full 48+ hours before, 50% within 48 hours, none after).
+- Trains and buses arrive like flights: a stay or activity in the arrival city depends on
+  them, and they count as a way in when a flight is cancelled. Cabs are roots nothing hangs on.
+- `break_my_trip` refuses trains, buses and cabs with a plain reason (no train-cancellation
+  repair case yet); `compare_options` ranks them like flights (price, time, budget).
+
 **Reason.** Copying the flight path keeps quotes, capacity, refunds and receipts identical,
 with no new tables and no special cases beyond labels.

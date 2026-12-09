@@ -85,7 +85,7 @@ def item_times(starts: datetime, ends: datetime, kind: str, city_code: str | Non
         c = BY_CODE.get(code or "")
         return c.tz if c else "Asia/Kolkata"
 
-    start_tz = tz(origin_code) if kind == "flight" and origin_code else tz(city_code)
+    start_tz = tz(origin_code) if origin_code else tz(city_code)  # D58: trains, buses, cabs
     return local(starts, start_tz), local(ends, tz(city_code))
 
 

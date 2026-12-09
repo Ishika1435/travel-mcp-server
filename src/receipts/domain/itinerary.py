@@ -2,7 +2,7 @@
 
 relink() recomputes depends_on for every active item after each write, so the tree is
 right whatever order things were booked in:
-  flight   -> root
+  flight   -> root (so are train, bus and cab: D58)
   stay     -> latest flight arriving in its city on the check-in day or the day before, or
               after midnight up to 06:00 the morning after (a late arrival still needs
               that night's room)
@@ -22,6 +22,11 @@ from receipts.config import IST
 from receipts.models import TripItem
 
 ACTIVE = ("booked", "disrupted", "repaired", "unrepaired")
+# D58: everything that carries travellers from one city to another. Trains and buses arrive
+# like flights, so a stay or activity can depend on them; cabs are roots that nothing hangs
+# on (a local ride has no arrival).
+MOVES = ("flight", "train", "bus", "cab")
+ARRIVALS = ("flight", "train", "bus")
 
 
 def _day(dt):
@@ -60,9 +65,9 @@ def first_night(lands_at: datetime) -> date:
 
 
 def _parent(item: TripItem, items: list[TripItem]) -> str | None:
-    if item.kind == "flight":
+    if item.kind in MOVES:
         return None
-    flights = [f for f in items if f.kind == "flight" and f.city_code == item.city_code]
+    flights = [f for f in items if f.kind in ARRIVALS and f.city_code == item.city_code]
     if item.kind == "stay":
         ok = [f for f in flights if lands_for_stay(f.ends_at, item.starts_at)]
         return max(ok, key=lambda f: (f.ends_at, f.id)).id if ok else None
